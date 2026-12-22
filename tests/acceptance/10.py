@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Unpack and launch the release, then exercise the UI on two disposable volumes."""
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import runpy
+import selectors
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+EXPECTED = {
+    'README.md', 'infra/compose.yaml', 'scripts/db.py', 'scripts/automatic_backup.py',
+    'scripts/meeting_import.py', 'docs/MEETING_IMPORT.md', 'docs/meeting-import.schema.json', 'examples/meeting.md',
+    'scripts/storage_migrations.py', 'backend/migrations/001_init.sql',
+    'backend/migrations/registry.json', 'Trace.app/Contents/Info.plist',
+    'Trace.app/Contents/MacOS/Trace', 'Trace.app/Contents/Helpers/trace-core',
+    'Trace.app/Contents/_CodeSignature/CodeResources',
+    'Trace.app/Contents/Resources/Trace.icns',
+}
+
+ui_support = runpy.run_path(str(ROOT / 'tests/acceptance/03.py'))
+require, exited, png = (ui_support[name] for name in ('require', 'child_exited', 'check_png'))
+
+
+def local_docker():
+    host = os.environ.get('DOCKER_HOST')
+    if os.environ.get('DOCKER_CONTEXT') or not host:
+        host = subprocess.check_output(
+            ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
+            text=True, timeout=8,
+        ).strip()
+    require(host.startswith('unix:///'), 'Приёмка управляет только локальным Docker')
+    return host
+
+
+def check_app_icon(app):
+    contents = app / 'Contents'
+    plist = plistlib.loads((contents / 'Info.plist').read_bytes())
+    require(plist.get('CFBundleIconFile') == 'Trace.icns', 'Info.plist не указывает иконку Trace')
+    icon = contents / 'Resources/Trace.icns'
+    require(icon.is_file() and not icon.is_symlink(), 'В комплекте нет ресурса Trace.icns')
+    with tempfile.TemporaryDirectory(prefix='trace-app-icon-') as temporary:
+        iconset = Path(temporary) / 'Trace.iconset'
+        subprocess.run(['/usr/bin/iconutil', '-c', 'iconset', icon, '-o', iconset], check=True, timeout=15)
+        expected = {
+            f'icon_{size}x{size}{suffix}.png': size * scale
+            for size in (16, 32, 128, 256, 512)
+            for suffix, scale in (('', 1), ('@2x', 2))
+        }
+        require({item.name for item in iconset.iterdir()} == expected.keys(), 'Неверный набор размеров иконки')
+        for name, pixels in expected.items():
+            header = (iconset / name).read_bytes()[:24]
+            size = pixels.to_bytes(4, 'big')
+            require(header[:8] == b'\x89PNG\r\n\x1a\n' and header[16:24] == size * 2,
+                    f'Неверный размер изображения {name}')
+
+
+def unpack_release(root):
+    built = ROOT / 'build/release/Trace.app'
+    version = plistlib.loads((built / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+    source = built.parent / f'Trace-{version}-{platform.machine()}.zip'
+    require(source.is_file(), 'Архив отсутствует после make release')
+    archive = root / source.name
+    shutil.copyfile(source, archive)
+    kit = root / 'Standalone distribution with spaces'
+    kit.mkdir()
+    with zipfile.ZipFile(archive) as release:
+        entries = release.namelist()
+        require(len(entries) == len(EXPECTED) and set(entries) == EXPECTED, 'Лишние или отсутствующие файлы в архиве')
+        for name in entries:
+            payload = release.read(name)
+            for path in (Path.home(), ROOT):
+                require(os.fsencode(path) not in payload, 'Архив содержит машинный абсолютный путь')
+            if name.endswith(('/Trace', '/trace-core')):
+                require(not any(item in payload for item in (
+                    b'DeveloperSettings', b'DeveloperDiagnostics', b'dev.diagnostics',
+                    b'dev.clearDemo', b'dev.seed', b'ReleaseSmokeModel', b'TRACE_TEST_HOME',
+                )), 'Архив содержит dev или тестовый код')
+            else:
+                require(not re.search(rb'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])',
+                                     payload) or name.endswith('registry.json'),
+                        'Текстовый файл может содержать локальный секрет')
+    subprocess.run(['/usr/bin/ditto', '-x', '-k', archive, kit], check=True, timeout=30)
+    app = kit / 'Trace.app'
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+    check_app_icon(app)
+    for binary in ('Contents/MacOS/Trace', 'Contents/Helpers/trace-core'):
+        result = subprocess.check_output(['/usr/bin/lipo', '-archs', app / binary], text=True, timeout=10)
+        require(result.strip() == platform.machine(), 'Архитектура бинарника и комплекта расходится')
+    return kit, archive
+
+
+def launch_release(kit, root):
+    probe = root / 'release-launch'
+    subprocess.run(['xcrun', 'swiftc', '-parse-as-library',
+                    ROOT / 'tests/acceptance/support/ReleaseLaunch.swift', '-o', probe],
+                   check=True, timeout=90)
+    with tempfile.TemporaryDirectory(prefix='trace-release-launch-') as temporary:
+        home = Path(temporary).resolve()
+        profile = home / 'Library/Application Support/Trace'
+        profile.mkdir(parents=True)
+        subprocess.run([probe, kit / 'Trace.app', home], cwd=kit, check=True, timeout=50,
+                       env=dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=SYSTEM_PATH))
+        require({file.name for file in profile.iterdir()} == {'maintenance.lock'},
+                'Запуск release создал файлы профиля без bootstrap')
+
+
+@contextlib.contextmanager
+def hold_dump_lock(db, cluster):
+    env = dict(os.environ, TRACE_PORT=str(cluster.port), TRACE_ADMIN_FILE=str(cluster.admin))
+    command = ['docker', 'compose', '--project-name', cluster.project, '-f', db.ROOT / 'infra/compose.yaml',
+               'exec', '-T', 'db', 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-U', 'trace_app',
+               '-d', cluster.state()['database']]
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        try:
+            process.stdin.write(b"BEGIN; LOCK TABLE entries IN ACCESS EXCLUSIVE MODE; SELECT 'locked';\n")
+            process.stdin.flush()
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                require(selector.select(15) and process.stdout.readline().strip() == b'locked',
+                        'Не получена блокировка для отмены активного дампа')
+            yield
+        finally:
+            with contextlib.suppress(BrokenPipeError):
+                process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=8)
+        require(process.returncode == 0, 'Не закрыт временный сеанс блокировки')
+
+
+def launch_smoke(app, cluster, files, phase, host, artifacts):
+    with tempfile.TemporaryDirectory(prefix='trace-release-ui-') as temporary:
+        root = Path(temporary).resolve()
+        home = root / 'Home'
+        home.mkdir()
+        (root / 'Docker').mkdir()
+        (root / 'fixture.json').write_text(json.dumps(dict(
+            phase=phase, home=str(cluster.home.resolve()), port=cluster.port,
+            project=cluster.project, files=str(files.resolve()),
+        )))
+        env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=SYSTEM_PATH, DOCKER_HOST=host,
+                   TMPDIR=str(root.parent))
+        command = [app / 'Contents/MacOS/Trace', '--release-check', root]
+        subprocess.run(command, env=env, check=True, timeout=105)
+        report = root / 'ui-result.json'
+        if artifacts:
+            target = artifacts / phase
+            target.mkdir(parents=True, exist_ok=True)
+            for output in [report, root / 'accessibility.txt', *sorted(root.glob('*.png'))]:
+                if output.is_file():
+                    shutil.copyfile(output, target / output.name)
+        require(report.is_file(), f'Запуск {phase} не записал результат')
+        result = json.loads(report.read_text())
+        require(result.get('ok') is True and result.get('profile') == 'test',
+                f'UI этап {phase}: {result.get("check", "unknown")}')
+        require(exited(int((root / 'ui-pid').read_text())) and exited(result['helperPID']),
+                f'Не завершились приложение или helper: {phase}')
+        images = list(root.glob('*.png'))
+        require(images, f'Нет снимка окна: {phase}')
+        for image in images:
+            if phase in ('layout', 'usability', 'macos-layout', 'focus-markdown') and image.name.startswith('quick-entry-'):
+                png(image, min_size=(430, 240))
+            else:
+                png(image)
+        return result['snapshot']
+
+
+def run(artifacts):
+    os.umask(0o077)
+    host = local_docker()
+    build_env = dict(os.environ, GOTELEMETRY='off')
+    if artifacts is not None:
+        artifacts = artifacts.resolve()
+        artifacts.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='trace-core-test-') as temporary, contextlib.ExitStack() as stack:
+        root = Path(temporary).resolve()
+        kit, archive = unpack_release(root)
+        launch_release(kit, root)
+        subprocess.run(['bash', 'scripts/build.sh', 'smoke'], cwd=ROOT, env=build_env, check=True, timeout=180)
+        app = ROOT / 'build/smoke/Trace Smoke.app'
+        subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+        check_app_icon(app)
+
+        sys.path.insert(0, str(kit / 'scripts'))
+        import db
+        setup = runpy.run_path(str(ROOT / 'tests/roundtrip.py'))
+        require(db.ROOT == kit, 'Bootstrap не использует распакованные скрипты')
+
+        def new_cluster(name, *, excluded_port=None):
+            cluster = db.Cluster('test', root / name)
+            while cluster.port == excluded_port:
+                cluster = db.Cluster('test', root / name)
+            stack.callback(setup['dispose_and_check'], cluster)
+            db.main(['up'], cluster_factory=lambda _: cluster)
+            (cluster.home / '.trace-test').write_text(f'Trace test profile\n{cluster.port}\n')
+            return cluster
+
+        files = root / 'Fixture files'
+        files.mkdir()
+        exports = files / 'Exports'
+        exports.mkdir()
+        attached = files / 'Synthetic attachment.txt'
+        attached.write_bytes(b'Trace 10 synthetic attachment\n')
+        (files / 'not-directory').touch()
+        (files / 'broken.tracebackup').write_bytes(b'invalid synthetic archive')
+
+        a = new_cluster('A')
+        original = launch_smoke(app, a, files, 'source', host, artifacts)
+        copy = Path((files / 'export-path.txt').read_text())
+        require(copy.parent == exports and copy.is_file(), 'Экспорт не создал согласованный архив')
+        metadata = db.unpack(copy, root / 'inspect.dump')
+        require(metadata['workspace'] == original['workspace'].lower(), 'Архив от другого рабочего пространства')
+        a_rows = setup['rows'](a)
+        a.compose('stop', 'db')
+
+        b = new_cluster('B', excluded_port=a.port)
+        require(b.port != a.port and a.project != b.project, 'Кластеры не изолированы')
+        target_before = b.active.read_bytes()
+        with hold_dump_lock(db, b):
+            launch_smoke(app, b, files, 'cancel', host, artifacts)
+        for phase in ('disk', 'docker'):
+            launch_smoke(app, b, files, phase, host, artifacts)
+        require(list(exports.iterdir()) == [copy] and b.active.read_bytes() == target_before,
+                'Отказ изменил активную базу, архив или каталог экспорта')
+        restored = launch_smoke(app, b, files, 'destination', host, artifacts)
+        reopened = launch_smoke(app, b, files, 'reopen', host, artifacts)
+        require(original == restored == reopened and a_rows == setup['rows'](b), 'Данные A и B расходятся')
+        require((files / 'Restored attachment.txt').read_bytes() == attached.read_bytes(), 'Вложение изменилось')
+
+        if artifacts:
+            report = dict(architecture=platform.machine(), archive=archive.name,
+                          sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), snapshot=original,
+                          scenarios=['source', 'cancel', 'disk', 'docker', 'destination', 'reopen'])
+            (artifacts / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+    print('PASS: unpacked release via LaunchServices, UI transfer A → B, errors, rollback and reopen')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--artifacts', type=Path, default=ROOT / 'build/qa/10')
+    run(parser.parse_args().artifacts)

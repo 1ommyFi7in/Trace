@@ -1,0 +1,589 @@
+import AppKit
+import Observation
+
+public enum WorkspaceSection: String, CaseIterable, Identifiable {
+    case overview, inbox, focus, people, projects, meetings, quarter, personal, transfer, settings
+
+    public var id: Self { self }
+
+    public static let commonGroups: [[Self]] = [
+        [.overview, .inbox, .focus],
+        [.people, .projects, .meetings, .quarter],
+        [.transfer, .settings],
+    ]
+
+    public var navigationKey: String? {
+        switch self {
+        case .overview: "1"
+        case .settings: "2"
+        case .transfer: "3"
+        default: nil
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .overview: "Обзор"
+        case .inbox: "Входящие"
+        case .focus: "Фокус"
+        case .people: "Люди"
+        case .projects: "Проекты"
+        case .meetings: "Встречи"
+        case .quarter: "Итоги квартала"
+        case .personal: "Личное"
+        case .transfer: "Перенос данных"
+        case .settings: "Настройки"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .overview: "square.grid.2x2"
+        case .inbox: "tray"
+        case .focus: "scope"
+        case .people: "person.2"
+        case .projects: "folder"
+        case .meetings: "person.2.wave.2"
+        case .quarter: "calendar.badge.clock"
+        case .personal: "lock"
+        case .transfer: "externaldrive.badge.timemachine"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+public enum TraceAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .system: "Системное"
+        case .light: "Светлое"
+        case .dark: "Тёмное"
+        }
+    }
+
+    @MainActor
+    func apply() {
+        switch self {
+        case .system: NSApplication.shared.appearance = nil
+        case .light: NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+@MainActor @Observable
+public final class WorkspaceModel {
+    public enum Connection {
+        case waiting, checking, connected(CoreHealth), unavailable(String)
+    }
+
+    public var section: WorkspaceSection? = .overview {
+        didSet {
+            if oldValue != section {
+                navigationEpoch += 1
+                if oldValue == .overview || oldValue == nil { overview.hide() }
+            }
+            if oldValue == .personal && section != .personal { resetPersonal() }
+        }
+    }
+    public var commandPalettePresented = false
+    private(set) var personalOpen = false
+    #if TRACE_RELEASE_SMOKE
+    public var smokeAccessibility = false
+    #endif
+    public private(set) var connection: Connection = .waiting
+    public private(set) var hello: CoreHello?
+    public private(set) var healthProblem: CoreProblem?
+    public private(set) var attempts = 0
+
+    public var appearance: TraceAppearance {
+        didSet {
+            appearance.apply()
+            preferences?.set(appearance.rawValue, forKey: "trace.appearance")
+        }
+    }
+
+    public let isDevelopment: Bool
+    let transfer: TransferModel
+    let overview: OverviewModel
+    public let reminders: ReminderCoordinator
+    private(set) var entryChange = 0
+    #if DEBUG
+    let developer: DeveloperModel
+    #endif
+    let inbox: InboxModel
+    let focus: FocusModel
+    let people: DirectoryModel
+    let projects: DirectoryModel
+    let meetings: MeetingModel
+    let quarter: QuarterModel
+    let personal: PersonalModel
+    let personalMeetings: MeetingModel
+    let personalQuarter: QuarterModel
+    let capture: QuickEntryModel
+    let hotKey: QuickEntryHotKey
+    private var presentReminderWindow: (@MainActor () -> Void)?
+    private var handlingReminder = false
+    private var presentQuickEntry: (@MainActor () -> Void)?
+    private var lastWorkspace: UUID?
+    private var lastDatabase: String?
+    private let client: CoreClient
+    private let expectedProfile: String
+    private let preferences: UserDefaults?
+    private var closing = false
+    private var navigationEpoch = 0
+    private(set) var switchingDatabase = false
+    private var lastAutomaticCheck: Date?
+
+    public init(client: CoreClient, isDevelopment: Bool, preferences: UserDefaults?,
+                expectedProfile: String? = nil, reminderCenter: (any ReminderCenter)? = nil,
+                reminderNow: @escaping @MainActor () -> Date = { Date() }) {
+        self.client = client
+        self.expectedProfile = expectedProfile ?? (isDevelopment ? "dev" : "prod")
+        self.focus = FocusModel(client: client, preferences: preferences)
+        self.isDevelopment = isDevelopment
+        self.preferences = preferences
+        self.inbox = InboxModel(client: client)
+        self.people = DirectoryModel(kind: .people, client: client)
+        self.projects = DirectoryModel(kind: .projects, client: client)
+        self.meetings = MeetingModel(client: client, isPrivate: false)
+        self.quarter = QuarterModel(client: client, isPrivate: false)
+        self.personal = PersonalModel(client: client)
+        self.personalMeetings = MeetingModel(client: client, isPrivate: true)
+        self.personalQuarter = QuarterModel(client: client, isPrivate: true)
+        self.capture = QuickEntryModel(api: client)
+        self.hotKey = QuickEntryHotKey(preferences: preferences, registrar: CarbonHotKeyRegistration())
+        self.transfer = TransferModel(client: client, preferences: preferences)
+        self.overview = OverviewModel(client: client)
+        self.reminders = ReminderCoordinator(client: client, center: reminderCenter, preferences: preferences,
+                                             profile: self.expectedProfile, now: reminderNow)
+        #if DEBUG
+        self.developer = DeveloperModel(client: client)
+        #endif
+        self.appearance = preferences?.string(forKey: "trace.appearance")
+            .flatMap(TraceAppearance.init(rawValue:)) ?? .system
+        inbox.onMutation = { [weak self] in self?.reminders.requestSync() }
+        focus.onMutation = { [weak self] in self?.reminders.requestSync() }
+        focus.onTimeZoneChange = { [weak self] zone in self?.reminders.updateTimeZone(zone) }
+        reminders.updateTimeZone(focus.calendarZone)
+    }
+
+    public var canRefresh: Bool { !closing && !isChecking && !transfer.busy }
+
+    public var isChecking: Bool {
+        if case .checking = connection { return true }
+        return false
+    }
+
+    public func activateAppearance() {
+        appearance.apply()
+    }
+
+    public func startIfNeeded() async {
+        if case .waiting = connection {
+            await refresh()
+        }
+    }
+
+    public func refresh() async {
+        guard canRefresh else { return }
+        attempts += 1
+        healthProblem = nil
+        connection = .checking
+        do {
+            let hello = try await client.hello()
+            guard hello.protocolVersion == 1, hello.profile == expectedProfile else {
+                throw CoreClientError.protocolViolation
+            }
+            self.hello = hello
+            let health = try await client.health()
+            guard health.profile == hello.profile else {
+                throw CoreClientError.protocolViolation
+            }
+            guard !closing else { return }
+            if health.connected {
+                guard health.schema == 1, health.workspace != nil else {
+                    throw CoreClientError.protocolViolation
+                }
+                if let lastWorkspace, lastWorkspace != health.workspace || lastDatabase != health.database {
+                    section = .overview
+                    overview.reset()
+                    transfer.clearPreview()
+                    inbox.reset()
+                    inbox.resources.reset()
+                    focus.reset()
+                    people.reset()
+                    projects.reset()
+                    meetings.reset()
+                    quarter.reset()
+                    resetPersonal()
+                    capture.databaseChanged()
+                }
+                lastWorkspace = health.workspace
+                lastDatabase = health.database
+                connection = .connected(health)
+                await client.finishWorkspaceRefresh()
+                reminders.setScope(Self.reminderScope(health))
+                reminders.setOffline(false)
+                if reminders.scope != nil && !switchingDatabase { reminders.requestSync() }
+            } else {
+                guard health.schema == nil, health.workspace == nil, let problem = health.error else {
+                    throw CoreClientError.protocolViolation
+                }
+                healthProblem = problem
+                connection = .unavailable(problem.message)
+            }
+        } catch is CancellationError {
+            if !closing { connection = .waiting }
+        } catch let error as CoreClientError {
+            if !closing { connection = .unavailable(error.errorDescription ?? "Компонент Trace недоступен.") }
+        } catch {
+            if !closing { connection = .unavailable("Не удалось проверить подключение к хранилищу.") }
+        }
+        if case .unavailable = connection { reminders.setOffline(true) }
+    }
+
+    private static func reminderScope(_ health: CoreHealth) -> ReminderScope? {
+        guard health.connected, let workspace = health.workspace, let database = health.database else { return nil }
+        return ReminderScope(profile: health.profile, workspace: workspace, database: database)
+    }
+
+    public func connectReminderWindow(_ present: @escaping @MainActor () -> Void) {
+        presentReminderWindow = present
+    }
+
+    public func pollReminders() async {
+        guard !closing, !switchingDatabase, reminders.needsLiveUpdates else { return }
+        do {
+            let health = try await client.reminderHealth()
+            guard !closing, !switchingDatabase, !isChecking else { return }
+            let actual = Self.reminderScope(health)
+            if let actual, actual != reminders.scope || !canExport {
+                await refresh()
+            } else if actual != nil {
+                reminders.setOffline(false)
+                reminders.updateTimeZone(focus.calendarZone)
+                reminders.requestSync()
+            } else {
+                reminders.setOffline(true)
+            }
+        } catch CoreClientError.busy {
+            // A user operation already owns the channel.
+        } catch is CancellationError {
+        } catch {
+            if !closing && !switchingDatabase && !isChecking { reminders.setOffline(true) }
+        }
+    }
+
+    public func watchReminders() async {
+        do {
+            while !Task.isCancelled && !closing {
+                try await Task.sleep(for: .seconds(45))
+                await pollReminders()
+            }
+        } catch {}
+    }
+
+    public func canPresentReminder(_ payload: ReminderPayload) async -> Bool {
+        guard reminders.settings.enabled else { return false }
+        return await verifiedReminderEntry(payload) != nil
+    }
+
+    private func verifiedReminderEntry(_ payload: ReminderPayload) async -> TraceEntry? {
+        guard reminders.scope == payload.scope, !closing, !switchingDatabase else { return nil }
+        do {
+            let health = try await client.health()
+            guard Self.reminderScope(health) == payload.scope,
+                  reminders.scope == payload.scope, !switchingDatabase, !closing else { return nil }
+            let entry = try await client.readEntry(id: payload.entryId, isPrivate: false)
+            guard !switchingDatabase, !closing, reminders.isCurrent(payload, for: entry) else { return nil }
+            return entry
+        } catch { return nil }
+    }
+
+    public func handleReminder(_ action: ReminderAction, payload: ReminderPayload) async -> Bool {
+        guard !handlingReminder, !closing, !switchingDatabase, reminders.settings.enabled else { return false }
+        handlingReminder = true
+        defer { handlingReminder = false }
+        if case .waiting = connection { await startIfNeeded() }
+        let deadline = ContinuousClock.now + .seconds(6)
+        while isChecking && ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(35)) } catch { return false }
+        }
+        guard let entry = await verifiedReminderEntry(payload) else {
+            reminders.requestSync()
+            return false
+        }
+        switch action {
+        case .open:
+            guard !inbox.hasChanges, !inbox.busy, canNavigateWorkspace else { return false }
+            presentReminderWindow?()
+            await openLinkedEntry(EntryDestination(entry))
+            return section == .inbox && inbox.selected?.id == payload.entryId
+        case .snooze:
+            return await reminders.snooze(payload)
+        case .complete:
+            guard !inbox.hasChanges else { return false }
+            do {
+                _ = try await client.markEntry(entry, completed: true)
+                entryChange += 1
+                if section == .inbox { await inbox.refresh() }
+                if section == .focus { await focus.refresh() }
+                reminders.dismissNotification(payload.identifier)
+                await reminders.reconcile()
+                return true
+            } catch {
+                reminders.requestSync()
+                return false
+            }
+        }
+    }
+
+    var history: [String] {
+        if case .connected(let health) = connection { return health.history ?? [] }
+        return []
+    }
+
+    var overviewDatabase: String? {
+        if case .connected(let health) = connection { return health.database ?? health.workspace?.uuidString }
+        return nil
+    }
+
+    var canExport: Bool {
+        if case .connected = connection { return true }
+        return false
+    }
+
+    public var automaticBackupsEnabled: Bool { preferences != nil }
+
+    public func scheduleAutomaticBackups() async {
+        guard preferences != nil else { return }
+        do {
+            try await Task.sleep(for: .seconds(15))
+            while !Task.isCancelled && !closing {
+                let alreadyChecked = lastAutomaticCheck.map(Calendar.current.isDateInToday) ?? false
+                if !alreadyChecked && NSApplication.shared.isActive {
+                    await retryAutomaticBackup()
+                }
+                try await Task.sleep(for: .seconds(60))
+            }
+        } catch {}
+    }
+
+    func retryAutomaticBackup() async {
+        guard !closing, canExport, !transfer.busy else { return }
+        lastAutomaticCheck = Date()
+        _ = await transfer.runAutomaticBackup()
+    }
+
+    var canSwitchDatabase: Bool {
+        !closing && !isChecking && !transfer.busy && !switchingDatabase && !handlingReminder && !inbox.hasChanges && !capture.saving
+    }
+
+    func restoreBackup() async {
+        guard canSwitchDatabase else { return }
+        switchingDatabase = true
+        defer { switchingDatabase = false }
+        reminders.setScope(nil)
+        await reminders.reconcile()
+        _ = await transfer.restore()
+        await refresh()
+    }
+
+    func rollbackBackup(to database: String) async {
+        guard canSwitchDatabase else { return }
+        switchingDatabase = true
+        defer { switchingDatabase = false }
+        reminders.setScope(nil)
+        await reminders.reconcile()
+        _ = await transfer.rollback(to: database)
+        await refresh()
+    }
+
+    public func connectQuickEntry(_ present: @escaping @MainActor () -> Void) {
+        presentQuickEntry = present
+        hotKey.start { [weak self] in self?.openQuickEntry() }
+    }
+
+    public func openQuickEntry() {
+        presentQuickEntry?()
+    }
+
+    func revealPersonal() {
+        personalOpen = true
+        personal.open()
+        personalMeetings.open()
+        personalQuarter.open()
+        section = .personal
+    }
+
+    public func closePersonal() {
+        if section == .personal {
+            section = .overview
+        } else {
+            resetPersonal()
+        }
+    }
+
+    private func resetPersonal() {
+        personalOpen = false
+        personal.reset()
+        personalMeetings.reset()
+        personalQuarter.reset()
+    }
+
+    func openLinkedEntry(_ destination: EntryDestination) async {
+        guard !destination.isPrivate, !switchingDatabase else { return }
+        navigationEpoch += 1
+        let request = navigationEpoch
+        guard await canContinueNavigation(request, busy: { self.inbox.busy }) else { return }
+        await inbox.reveal(id: destination.id, isPrivate: destination.isPrivate, completed: destination.completed)
+        if navigationEpoch == request && !closing { section = .inbox }
+    }
+
+    func openLinkedPerson(_ id: UUID) async {
+        await openLinkedDirectory(id, directory: people, section: .people)
+    }
+
+    func openLinkedProject(_ id: UUID) async {
+        await openLinkedDirectory(id, directory: projects, section: .projects)
+    }
+
+    private func openLinkedDirectory(_ id: UUID, directory: DirectoryModel, section: WorkspaceSection) async {
+        guard !switchingDatabase else { return }
+        navigationEpoch += 1
+        let request = navigationEpoch
+        guard await canContinueNavigation(request, busy: { directory.busy }) else { return }
+        await directory.open(id)
+        if navigationEpoch == request && !closing { self.section = section }
+    }
+
+    private func canContinueNavigation(_ request: Int, busy: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while request == navigationEpoch && busy() && !Task.isCancelled && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(35))
+        }
+        return request == navigationEpoch && !closing && !switchingDatabase && !Task.isCancelled && !busy()
+    }
+
+    func saveQuickEntry() async -> Bool {
+        guard !closing, !transfer.busy, !isChecking, !switchingDatabase else { return false }
+        let request = navigationEpoch
+        guard let result = await capture.save() else { return false }
+        if !result.isPrivate {
+            entryChange += 1
+            reminders.requestSync()
+        }
+        if !result.isPrivate && !inbox.hasChanges && request == navigationEpoch {
+            section = .inbox
+            await inbox.reveal(id: result.id, isPrivate: result.isPrivate)
+        }
+        return true
+    }
+
+    public var canSaveInboxEntry: Bool {
+        section == .inbox && !switchingDatabase && !inbox.busy && !inbox.resources.busy && inbox.conflictingVersion == nil
+            && inbox.hasChanges && inbox.editor.isValid
+    }
+
+    public private(set) var workspaceIsKey = false
+    private weak var workspaceWindow: NSWindow?
+
+    public private(set) var workspaceSheetPresented = false
+
+    public var canNavigateWorkspace: Bool {
+        !workspaceSheetPresented && workspaceWindow?.attachedSheet == nil && !commandPalettePresented
+    }
+
+    public func trackWorkspaceSheet(_ isPresented: Bool) {
+        workspaceSheetPresented = isPresented
+    }
+
+    public func attachWorkspaceWindow(_ window: NSWindow) {
+        workspaceWindow = window
+    }
+
+    public func trackWorkspaceWindow(_ window: NSWindow?, isKey: Bool) {
+        if isKey { workspaceWindow = window }
+        if isKey || window === workspaceWindow { workspaceIsKey = isKey }
+    }
+
+    public var canSaveFocusedInboxEntry: Bool {
+        guard workspaceIsKey, canSaveInboxEntry, canNavigateWorkspace, let window = workspaceWindow else {
+            return false
+        }
+        return NSApp.keyWindow === window && window.sheetParent == nil
+    }
+
+    public func saveFocusedInboxEntry() async {
+        guard canSaveFocusedInboxEntry else { return }
+        await inbox.saveEdit()
+    }
+
+    public func close() async {
+        closing = true
+        resetPersonal()
+        overview.reset()
+        hotKey.close()
+        await client.close()
+    }
+
+    #if DEBUG
+    public func configureFocusTest(timeZone: String) {
+        focus.zone = timeZone
+        section = .focus
+    }
+
+    public var focusTestRows: [String: [String]]? {
+        guard focus.didLoad, !focus.busy, focus.error == nil else { return nil }
+        return Dictionary(uniqueKeysWithValues: FocusGroup.allCases.map { group in
+            (group.rawValue, focus.groups[group, default: []].map { $0.id.uuidString.lowercased() })
+        })
+    }
+
+    public func openFocusTestEntry(_ id: UUID) async -> (entry: Bool, project: Bool, owner: Bool) {
+        guard let entry = focus.groups.values.lazy.flatMap({ $0 }).first(where: { $0.id == id }),
+              let project = entry.projectId, let owner = entry.ownerId else {
+            return (false, false, false)
+        }
+        await openLinkedEntry(EntryDestination(entry))
+        let entryOpened = inbox.selected?.id == id && section == .inbox
+        await finishTestNavigation()
+        await openLinkedProject(project)
+        let projectOpened = projects.selected?.id == project && section == .projects
+        await finishTestNavigation()
+        await openLinkedPerson(owner)
+        let ownerOpened = people.selected?.id == owner && section == .people
+        return (entryOpened, projectOpened, ownerOpened)
+    }
+
+    private func finishTestNavigation() async {
+        try? await Task.sleep(for: .milliseconds(80))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while inbox.busy || inbox.resources.busy || people.busy || projects.busy {
+            if ContinuousClock.now >= deadline { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    public func stageQuickEntryTestDraft() {
+        capture.draft.body = "Синтетический черновик для проверки быстрого ввода"
+    }
+
+    public var quickEntryTestDraftSurvived: Bool {
+        capture.awaitingConfirmation && capture.error != nil &&
+            capture.draft.body == "Синтетический черновик для проверки быстрого ввода"
+    }
+
+    #endif
+
+    #if DEBUG || TRACE_RELEASE_SMOKE
+    public func childIdentifier() async -> Int32? {
+        await client.childIdentifier()
+    }
+    #endif
+}

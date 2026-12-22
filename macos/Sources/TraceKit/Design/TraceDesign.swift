@@ -1,0 +1,288 @@
+import AppKit
+import SwiftUI
+
+public enum TraceControlSurface: String {
+    case glass
+    case standard
+
+    public static var nativeAvailable: Bool {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) { return true }
+        #endif
+        return false
+    }
+
+    public static func choose(nativeAvailable: Bool, reduceTransparency: Bool, increasedContrast: Bool) -> Self {
+        nativeAvailable && !reduceTransparency && !increasedContrast ? .glass : .standard
+    }
+}
+
+enum TraceSpacing {
+    static let iconRail: CGFloat = 22
+    static let inline: CGFloat = 8
+    static let related: CGFloat = 12
+    static let section: CGFloat = 20
+    static let page: CGFloat = 24
+    static let readingWidth: CGFloat = 840
+}
+
+struct TraceControlStyle: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let primary: Bool
+    #if TRACE_RELEASE_SMOKE
+    @Environment(\.traceSmokeAccessibility) private var smokeAccess
+    #endif
+
+    @ViewBuilder func body(content: Content) -> some View {
+        #if TRACE_RELEASE_SMOKE
+        let accessibilityOverride = smokeAccess
+        #else
+        let accessibilityOverride = false
+        #endif
+        let surface = TraceControlSurface.choose(nativeAvailable: TraceControlSurface.nativeAvailable,
+                                                 reduceTransparency: reduceTransparency || accessibilityOverride,
+                                                 increasedContrast: contrast == .increased || accessibilityOverride)
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), surface == .glass {
+            if primary { content.buttonStyle(.glassProminent) }
+            else { content.buttonStyle(.glass) }
+        } else {
+            standard(content)
+        }
+        #else
+        standard(content)
+        #endif
+    }
+
+    @ViewBuilder private func standard(_ content: Content) -> some View {
+        if primary { content.buttonStyle(.borderedProminent) }
+        else { content.buttonStyle(.bordered) }
+    }
+}
+
+struct TraceDesignMonitor: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var transparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if TRACE_RELEASE_SMOKE
+    @Environment(\.traceSmokeAccessibility) private var smokeAccess
+    #endif
+
+    func body(content: Content) -> some View {
+        #if TRACE_RELEASE_SMOKE
+        let surface = TraceControlSurface.choose(nativeAvailable: TraceControlSurface.nativeAvailable,
+                                                 reduceTransparency: transparency || smokeAccess,
+                                                 increasedContrast: contrast == .increased || smokeAccess)
+        content.smokeRenderedLabel("design:\(surface.rawValue):\(contrast == .increased || smokeAccess):\(reduceMotion || smokeAccess)")
+        #else
+        content
+        #endif
+    }
+}
+
+extension View {
+    func traceAction(primary: Bool = false) -> some View {
+        modifier(TraceControlStyle(primary: primary))
+            .buttonBorderShape(.capsule)
+            .tint(primary ? TraceTheme.accent : nil)
+    }
+
+    func tracePage() -> some View {
+        frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)
+            .padding(TraceSpacing.page)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    func traceReadingBackground() -> some View {
+        background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    func traceEditor(focused: Bool = false) -> some View {
+        modifier(TraceEditor(focused: focused))
+    }
+}
+
+private struct TraceEditor: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let focused: Bool
+    #if TRACE_RELEASE_SMOKE
+    @Environment(\.traceSmokeAccessibility) private var smokeAccess
+    #endif
+
+    func body(content: Content) -> some View {
+        #if TRACE_RELEASE_SMOKE
+        let increasedContrast = contrast == .increased || smokeAccess
+        #else
+        let increasedContrast = contrast == .increased
+        #endif
+        return content
+            .scrollContentBackground(.hidden)
+            .padding(TraceSpacing.inline)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor),
+                                  lineWidth: focused || increasedContrast ? 2 : 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+}
+
+struct TraceNotice: View {
+    let message: String
+    var symbol = "exclamationmark.circle"
+
+    var body: some View {
+        Label {
+            Text(message).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.orange)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct TraceChoiceRow<Actions: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let actions: () -> Actions
+
+    init(spacing: CGFloat = TraceSpacing.inline, @ViewBuilder actions: @escaping () -> Actions) {
+        self.spacing = spacing
+        self.actions = actions
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: spacing, content: actions)
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: spacing, content: actions)
+        }
+    }
+}
+
+#if TRACE_RELEASE_SMOKE
+private struct TraceSmokeAccessibilityKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+public extension EnvironmentValues {
+    var traceSmokeAccessibility: Bool {
+        get { self[TraceSmokeAccessibilityKey.self] }
+        set { self[TraceSmokeAccessibilityKey.self] = newValue }
+    }
+}
+#endif
+
+struct TraceRecordSplit<Records: View, Detail: View>: View {
+    @ViewBuilder let records: () -> Records
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let limit = size.width * 0.44
+            HSplitView {
+                records()
+                    .frame(minWidth: min(155, limit), idealWidth: size.width * 0.38, maxWidth: limit)
+                    .frame(height: size.height)
+                detail()
+                    .frame(minWidth: min(220, size.width * 0.54), maxWidth: .infinity)
+                    .frame(height: size.height)
+            }
+            .frame(width: size.width, height: size.height)
+        }
+    }
+}
+
+enum TraceTheme {
+    static let accent = Color.indigo
+    static let ocean = Color.teal
+    static let paper = Color(nsColor: .controlBackgroundColor)
+    static let canvas = Color(nsColor: .windowBackgroundColor)
+
+    static func tint(for section: WorkspaceSection) -> Color {
+        switch section {
+        case .overview: .indigo
+        case .inbox: .blue
+        case .focus: .orange
+        case .people: .purple
+        case .projects: .teal
+        case .meetings: .pink
+        case .quarter: .cyan
+        case .personal: .purple
+        case .transfer: .teal
+        case .settings: .secondary
+        }
+    }
+}
+
+struct TraceGlyph: View {
+    let symbol: String
+    let tint: Color
+    var size: CGFloat = 32
+    @Environment(\.backgroundProminence) private var prominence
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.48, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(prominence == .increased ? Color.primary : tint)
+            .frame(width: size, height: size)
+            .background((prominence == .increased ? Color.primary : tint).opacity(0.13),
+                        in: RoundedRectangle(cornerRadius: size * 0.25))
+            .accessibilityHidden(true)
+    }
+}
+
+struct TraceSectionHeading: View {
+    let title: String
+    let subtitle: String?
+    let symbol: String
+    let tint: Color
+
+    init(_ title: String, subtitle: String? = nil, symbol: String, tint: Color) {
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.tint = tint
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: TraceSpacing.related) {
+            TraceGlyph(symbol: symbol, tint: tint, size: 40)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if let subtitle {
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    func tracePanel(padding: CGFloat = TraceSpacing.related) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(padding)
+            .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(.separator.opacity(0.42))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
+
+    func traceSectionBackground(_ tint: Color = TraceTheme.accent) -> some View {
+        background {
+            TraceTheme.canvas
+                .overlay(alignment: .top) {
+                    LinearGradient(colors: [tint.opacity(0.055), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 360)
+                }
+                .ignoresSafeArea()
+        }
+    }
+}

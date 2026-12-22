@@ -1,0 +1,326 @@
+import Foundation
+import Observation
+
+enum RelatedSection: String, CaseIterable, Identifiable {
+    case related, waiting, open, decisions, meetings, members
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .related: "Связанные записи"
+        case .waiting: "Ожидания"
+        case .open: "Открытые вопросы"
+        case .decisions: "Решения"
+        case .meetings: "Встречи"
+        case .members: "Люди"
+        }
+    }
+
+    func filters(id: UUID) -> EntryFilters {
+        switch self {
+        case .related: .init(personId: id)
+        case .waiting: .init(kind: "waiting", status: .open, personId: id)
+        case .open: .init(status: .open, projectId: id)
+        case .decisions: .init(kind: "decision", projectId: id)
+        case .meetings: .init(kind: "meeting", projectId: id)
+        case .members: .init(projectId: id)
+        }
+    }
+}
+
+struct EntryDestination: Hashable, Sendable {
+    let id: UUID
+    let isPrivate: Bool
+    let completed: Bool
+
+    init(_ entry: TraceEntry) {
+        id = entry.id
+        isPrivate = entry.isPrivate
+        completed = entry.doneAt != nil
+    }
+    init(reminder: ReminderOccurrence) {
+        id = reminder.payload.entryId
+        isPrivate = false
+        completed = false
+    }
+
+}
+
+@MainActor @Observable
+final class DirectoryModel {
+    let kind: DirectoryKind
+    private let client: CoreClient
+    private var generation = 0
+    private var pendingNote: LinkedEntryCreation?
+    private var pendingCardID: UUID?
+
+    var linkedNotePending: Bool { pendingNote != nil }
+    var showArchived = false
+    var tab: RelatedSection
+    private(set) var items: [DirectoryItem] = []
+    private(set) var selected: DirectoryItem?
+    private(set) var linkedEntries: [TraceEntry] = []
+    private(set) var members: [TracePerson] = []
+    private(set) var leadOptions: [TracePerson] = []
+    private(set) var busy = false
+    private(set) var error: String?
+    private(set) var relatedError: String?
+    private(set) var formError: String?
+    private(set) var cursor: UUID?
+    private(set) var relatedCursor: String?
+    private(set) var memberCursor: UUID?
+    private(set) var leadCursor: UUID?
+
+    init(kind: DirectoryKind, client: CoreClient) {
+        self.kind = kind
+        self.client = client
+        tab = kind == .people ? .related : .open
+    }
+
+    var tabs: [RelatedSection] { kind == .people ? [.related, .waiting] : [.open, .decisions, .meetings, .members] }
+
+    func reset() {
+        generation += 1
+        pendingNote = nil
+        pendingCardID = nil
+        busy = false
+        items = []
+        selected = nil
+        clearRelated()
+        leadOptions = []
+        leadCursor = nil
+        cursor = nil
+        error = nil
+        formError = nil
+    }
+
+    func refresh() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        error = nil
+        do {
+            try await loadDirectory(append: false)
+            if let id = selected?.id {
+                selected = try await client.directoryItem(kind, id: id)
+                await loadRelated(append: false)
+            }
+        } catch {
+            self.error = directoryMessage(error)
+        }
+    }
+
+    func loadMore() async {
+        guard !busy, cursor != nil else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await loadDirectory(append: true)
+        } catch {
+            self.error = directoryMessage(error)
+        }
+    }
+
+    func choose(_ id: UUID?) async {
+        guard !busy else { return }
+        selected = items.first { $0.id == id }
+        tab = tabs[0]
+        clearRelated()
+        guard selected != nil else { return }
+        busy = true
+        defer { busy = false }
+        await loadRelated(append: false)
+    }
+
+    func open(_ id: UUID) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            selected = try await client.directoryItem(kind, id: id)
+            tab = tabs[0]
+            clearRelated()
+            await loadRelated(append: false)
+        } catch {
+            self.error = directoryMessage(error)
+        }
+    }
+
+    func changeTab(_ tab: RelatedSection) async {
+        guard !busy else { return }
+        self.tab = tab
+        clearRelated()
+        busy = true
+        defer { busy = false }
+        await loadRelated(append: false)
+    }
+
+    func loadMoreRelated() async {
+        guard !busy, relatedCursor != nil || memberCursor != nil else { return }
+        busy = true
+        defer { busy = false }
+        await loadRelated(append: true)
+    }
+
+    func loadLeads(append: Bool = false) async {
+        guard !busy, !append || leadCursor != nil else { return }
+        busy = true
+        defer { busy = false }
+        formError = nil
+        do {
+            let page = try await client.people(.init(includeArchived: true, cursor: append ? leadCursor : nil))
+            if !append { leadOptions = [] }
+            leadOptions.append(contentsOf: page.items)
+            leadCursor = page.nextCursor
+        } catch {
+            formError = directoryMessage(error)
+        }
+    }
+
+    func prepareForm() { formError = nil }
+
+
+    func discardLinkedNote(for cardID: UUID) {
+        guard !busy, pendingCardID == cardID else { return }
+        pendingNote = nil
+        pendingCardID = nil
+    }
+
+    func save(_ draft: DirectoryDraft, newID: UUID, note: String = "", noteID: UUID? = nil) async -> Bool {
+        guard !busy else { return false }
+        let wantsNote = draft.id == nil && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if wantsNote && (!CaptureDraft(body: note).isValid || noteID == nil) {
+            formError = "Проверьте длину заметки."
+            return false
+        }
+        busy = true
+        let started = generation
+        defer { if started == generation { busy = false } }
+        formError = nil
+
+        if let pendingNote {
+            guard pendingCardID == newID else { return false }
+            return await saveLinkedNote(pendingNote, generation: started)
+        }
+
+        let saved: DirectoryItem
+        do {
+            saved = try await client.saveDirectoryItem(kind, draft: draft, newID: newID)
+        } catch {
+            guard started == generation else { return false }
+            // If the response was lost, look up only the original ID and require the same fields.
+            if draft.id == nil, let existing = try? await client.directoryItem(kind, id: newID),
+               draft.matchesCreated(existing) {
+                saved = existing
+            } else {
+                if started == generation { formError = directoryMessage(error) }
+                return false
+            }
+        }
+        guard started == generation, saved.id == (draft.id ?? newID) else { return false }
+        selected = saved
+        if let i = items.firstIndex(where: { $0.id == saved.id }) {
+            items[i] = saved
+        } else {
+            items.append(saved)
+        }
+        if wantsNote, let noteID {
+            let note = LinkedEntryCreation(id: noteID, kind: "inbox", body: note,
+                                           projectId: kind == .projects ? saved.id : nil,
+                                           participants: kind == .people ? [saved.id] : [])
+            pendingCardID = saved.id
+            pendingNote = note
+            return await saveLinkedNote(note, generation: started)
+        }
+        await refreshAfterSave(generation: started)
+        return true
+    }
+
+    private func saveLinkedNote(_ note: LinkedEntryCreation, generation started: Int) async -> Bool {
+        do {
+            let version = try await client.createLinkedEntry(note)
+            guard started == generation else { return false }
+            guard version.id == note.id else { throw CoreClientError.protocolViolation }
+            pendingNote = nil
+            pendingCardID = nil
+            await refreshAfterSave(generation: started)
+            return true
+        } catch {
+            if started == generation {
+                formError = "Карточка сохранена. Не удалось подтвердить сохранение заметки. Повтор использует тот же идентификатор. "
+                    + directoryMessage(error)
+            }
+            return false
+        }
+    }
+
+    private func refreshAfterSave(generation started: Int) async {
+        do {
+            try await loadDirectory(append: false)
+        } catch {
+            if started == generation { self.error = directoryMessage(error) }
+        }
+        if started == generation { await loadRelated(append: false) }
+    }
+    func archive() async {
+        guard !busy, let id = selected?.id else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            selected = try await client.directoryItem(kind, id: id, archive: true)
+            try await loadDirectory(append: false)
+        } catch {
+            self.error = directoryMessage(error)
+        }
+    }
+
+    private func loadDirectory(append: Bool) async throws {
+        let params = DirectoryListParams(includeArchived: showArchived, cursor: append ? cursor : nil)
+        switch kind {
+        case .people:
+            let page = try await client.people(params)
+            cursor = page.nextCursor
+            if !append { items = [] }
+            items.append(contentsOf: page.items.map(DirectoryItem.person))
+        case .projects:
+            let page = try await client.projects(params)
+            cursor = page.nextCursor
+            if !append { items = [] }
+            items.append(contentsOf: page.items.map(DirectoryItem.project))
+        }
+    }
+
+    private func clearRelated() {
+        linkedEntries = []
+        members = []
+        relatedCursor = nil
+        memberCursor = nil
+        relatedError = nil
+    }
+
+    private func loadRelated(append: Bool) async {
+        guard let selected else { return }
+        relatedError = nil
+        do {
+            if tab == .members {
+                let page = try await client.people(.init(includeArchived: true,
+                                                        cursor: append ? memberCursor : nil, projectId: selected.id))
+                if !append { members = [] }
+                members.append(contentsOf: page.items)
+                memberCursor = page.nextCursor
+            } else {
+                let page = try await client.relatedEntries(tab.filters(id: selected.id), cursor: append ? relatedCursor : nil)
+                if !append { linkedEntries = [] }
+                linkedEntries.append(contentsOf: page.items)
+                relatedCursor = page.nextCursor
+            }
+        } catch {
+            relatedError = directoryMessage(error)
+        }
+    }
+}
+
+func directoryMessage(_ error: Error) -> String {
+    if let problem = error as? CoreProblem { return problem.message }
+    if let error = error as? CoreClientError, let message = error.errorDescription { return message }
+    return "Не удалось получить данные."
+}

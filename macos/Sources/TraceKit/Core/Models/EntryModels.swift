@@ -1,0 +1,234 @@
+import Foundation
+
+public struct TraceEntry: Decodable, Sendable, Identifiable, Equatable {
+    public let id: UUID
+    public let kind: String
+    public let body: String
+    public let projectId: UUID?
+    public let ownerId: UUID?
+    public let parentId: UUID?
+    public let participants: [UUID]
+    public let dueAt: String?
+    public let followUpAt: String?
+    public let doneAt: String?
+    public let createdAt: String
+    public let updatedAt: String
+    public let revision: Int64
+    public let isPrivate: Bool
+    public let goalResult: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, body, projectId, ownerId, parentId, participants
+        case dueAt, followUpAt, doneAt, createdAt, updatedAt, revision, goalResult
+        case isPrivate = "private"
+    }
+
+    public var creationDate: Date? {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = parser.date(from: createdAt) { return date }
+        parser.formatOptions = [.withInternetDateTime]
+        return parser.date(from: createdAt)
+    }
+}
+
+struct EntryVersion: Decodable, Sendable {
+    let id: UUID
+    let revision: Int64
+}
+
+struct InboxPage: Decodable, Sendable {
+    let items: [TraceEntry]
+    let nextCursor: String?
+}
+
+enum InboxStatus: String, CaseIterable, Identifiable, Codable, Sendable {
+    case open, completed
+    var id: Self { self }
+    var title: String { self == .open ? "Открытые" : "Завершённые" }
+}
+
+struct CaptureDraft: Equatable, Sendable {
+    var body = ""
+    var isPrivate = false
+
+    var canonicalBody: String { TraceMarkdown.canonicalSource(body) }
+    var isValid: Bool {
+        !canonicalBody.isEmpty && canonicalBody.utf8.count <= 16 * 1024 &&
+        !canonicalBody.utf8.contains(0)
+    }
+}
+
+protocol CaptureAPI: Sendable {
+    func createInbox(id: UUID, draft: CaptureDraft) async throws -> EntryVersion
+    func readEntry(id: UUID, isPrivate: Bool) async throws -> TraceEntry
+}
+
+private struct EntryCreateParams: Encodable, Sendable {
+    let id: UUID
+    let kind = "inbox"
+    let body: String
+    let isPrivate: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, body
+        case isPrivate = "private"
+    }
+}
+
+struct EntryLinksDraft: Sendable, Equatable {
+    var kind: String
+    var projectID: UUID?
+    var ownerID: UUID?
+    var participantIDs: Set<UUID>
+    var parentID: UUID?
+
+    init(_ entry: TraceEntry) {
+        kind = entry.kind
+        projectID = entry.projectId
+        ownerID = entry.ownerId
+        participantIDs = Set(entry.participants)
+        parentID = entry.parentId
+    }
+}
+
+struct EntryFilters: Encodable, Sendable {
+    var kind: String? = nil
+    var status: InboxStatus? = nil
+    var isPrivate = false
+    var projectId: UUID? = nil
+    var personId: UUID? = nil
+    var ownerId: UUID? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case kind, status, projectId, personId, ownerId
+        case isPrivate = "private"
+    }
+}
+
+private struct EntriesListParams: Encodable, Sendable {
+    let filters: EntryFilters
+    let cursor: String?
+    let limit: Int?
+}
+
+private struct EntryReadParams: Encodable, Sendable {
+    let id: UUID
+    let isPrivate: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case isPrivate = "private"
+    }
+}
+
+private struct EntryMutationParams: Encodable, Sendable {
+    struct Patch: Encodable, Sendable {
+        let body: String
+        let isPrivate: Bool
+        let links: EntryLinksDraft?
+        let previousParent: UUID?
+
+        enum CodingKeys: String, CodingKey {
+            case body, kind, projectId, ownerId, participants, parentId
+            case isPrivate = "private"
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var object = encoder.container(keyedBy: CodingKeys.self)
+            try object.encode(body, forKey: .body)
+            try object.encode(isPrivate, forKey: .isPrivate)
+            if let links {
+                try object.encode(links.kind, forKey: .kind)
+                try object.encode(links.projectID, forKey: .projectId)
+                try object.encode(links.ownerID, forKey: .ownerId)
+                try object.encode(links.participantIDs.sorted { $0.uuidString < $1.uuidString }, forKey: .participants)
+                // A redacted private parent appears nil. Leave the edge alone unless edited.
+                if links.parentID != previousParent {
+                    try object.encode(links.parentID, forKey: .parentId)
+                }
+            }
+        }
+    }
+
+    let id: UUID
+    let expectedRevision: Int64
+    let isPrivate: Bool
+    var patch: Patch? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, expectedRevision, patch
+        case isPrivate = "private"
+    }
+}
+
+extension CoreClient: CaptureAPI {
+    func createInbox(id: UUID, draft: CaptureDraft) async throws -> EntryVersion {
+        try await request("entries.create", params: EntryCreateParams(
+            id: id, body: draft.canonicalBody, isPrivate: draft.isPrivate
+        ))
+    }
+
+    func readEntry(id: UUID, isPrivate: Bool) async throws -> TraceEntry {
+        try await request("entries.get", params: EntryReadParams(id: id, isPrivate: isPrivate))
+    }
+
+    func overviewRecent() async throws -> InboxPage {
+        try await overviewRequest("entries.list", params: EntriesListParams(filters: .init(), cursor: nil, limit: 5))
+    }
+
+    func reminderEntries(cursor: String?) async throws -> InboxPage {
+        try await overviewRequest("entries.list",
+                                  params: EntriesListParams(filters: .init(status: .open), cursor: cursor, limit: 100))
+    }
+
+    func inboxPage(status: InboxStatus, isPrivate: Bool, cursor: String?) async throws -> InboxPage {
+        try await relatedEntries(.init(kind: "inbox", status: status, isPrivate: isPrivate), cursor: cursor)
+    }
+
+    func relatedEntries(_ filters: EntryFilters = .init(), cursor: String? = nil, limit: Int? = nil) async throws -> InboxPage {
+        try await request("entries.list", params: EntriesListParams(filters: filters, cursor: cursor, limit: limit))
+    }
+
+    func editEntry(_ entry: TraceEntry, draft: CaptureDraft, links: EntryLinksDraft? = nil) async throws -> TraceEntry {
+        try await request("entries.update", params: EntryMutationParams(
+            id: entry.id, expectedRevision: entry.revision, isPrivate: entry.isPrivate,
+            patch: .init(body: draft.canonicalBody, isPrivate: draft.isPrivate, links: links, previousParent: entry.parentId)
+        ))
+    }
+
+    func markEntry(_ entry: TraceEntry, completed: Bool) async throws -> TraceEntry {
+        try await request(completed ? "entries.complete" : "entries.reopen", params: EntryMutationParams(
+            id: entry.id, expectedRevision: entry.revision, isPrivate: entry.isPrivate
+        ))
+    }
+}
+
+struct LinkedEntryCreation: Encodable, Sendable, Equatable {
+    let id: UUID
+    let kind: String
+    let body: String
+    var projectId: UUID?
+    var ownerId: UUID?
+    var participants: [UUID] = []
+    var dueAt: String?
+    var followUpAt: String?
+    var isPrivate = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, body, projectId, ownerId, participants, dueAt, followUpAt
+        case isPrivate = "private"
+    }
+
+    static func dateString(_ date: Date?) -> String? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return date.map { format.string(from: $0) }
+    }
+}
+
+extension CoreClient {
+    func createLinkedEntry(_ entry: LinkedEntryCreation) async throws -> EntryVersion {
+        try await request("entries.create", params: entry)
+    }
+}

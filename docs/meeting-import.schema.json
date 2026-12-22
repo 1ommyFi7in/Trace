@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trace meeting import CLI --json",
+  "description": "Локальный предпросмотр и результат импорта. План содержит исходное саммари, имена и тексты поручений.",
+  "type": "object",
+  "required": ["version", "status"],
+  "properties": {
+    "version": {"const": 1},
+    "status": {"enum": ["preview", "blocked", "applied", "error"]},
+    "message": {"type": "string"},
+    "fingerprint": {"oneOf": [{"$ref": "#/$defs/fingerprint"}, {"type": "null"}]},
+    "profile": {"enum": ["dev", "prod", "test"]},
+    "workspace": {"$ref": "#/$defs/uuid"},
+    "sourceId": {"type": "string", "minLength": 1},
+    "project": {
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": {
+        "id": {"$ref": "#/$defs/uuid"},
+        "title": {"type": "string"},
+        "jiraKey": {"type": ["string", "null"]}
+      }
+    },
+    "meeting": {
+      "type": "object",
+      "required": ["id", "body", "projectId", "private", "participants"],
+      "properties": {
+        "id": {"$ref": "#/$defs/uuid"},
+        "body": {"type": "string"},
+        "projectId": {"$ref": "#/$defs/uuid"},
+        "private": {"type": "boolean"},
+        "participants": {"$ref": "#/$defs/ids"}
+      }
+    },
+    "people": {"description": "Карточки для отображения имён кандидатов.", "type": "array", "items": {"$ref": "#/$defs/person"}},
+    "createPeople": {"description": "Детерминированные карточки согласованного пакета, включая созданные предыдущим запуском.", "type": "array", "items": {"$ref": "#/$defs/person"}},
+    "pendingPeople": {"description": "Карточки, которых ещё нет и для которых планируется отдельный people.create.", "type": "array", "items": {"$ref": "#/$defs/person"}},
+    "attendees": {"type": "array", "items": {"$ref": "#/$defs/attendee"}},
+    "mentions": {"type": "array", "items": {"$ref": "#/$defs/mention"}},
+    "actions": {"type": "array", "items": {"$ref": "#/$defs/action"}},
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["line", "message"],
+        "properties": {
+          "line": {"$ref": "#/$defs/nullableLine"},
+          "message": {"type": "string"}
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["meetingId", "actionIds"],
+      "properties": {
+        "meetingId": {"$ref": "#/$defs/uuid"},
+        "actionIds": {"$ref": "#/$defs/ids"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "error"}}},
+      "then": {"required": ["message"]},
+      "else": {"required": ["fingerprint", "profile", "workspace", "sourceId", "project", "meeting",
+                            "people", "createPeople", "pendingPeople", "attendees", "mentions", "actions", "issues"]}
+    },
+    {
+      "if": {"properties": {"status": {"const": "blocked"}}},
+      "then": {"properties": {"fingerprint": {"type": "null"}, "issues": {"minItems": 1}}}
+    },
+    {
+      "if": {"properties": {"status": {"enum": ["preview", "applied"]}}},
+      "then": {"properties": {"fingerprint": {"$ref": "#/$defs/fingerprint"}, "issues": {"maxItems": 0}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "applied"}}},
+      "then": {"required": ["result"]}
+    }
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+    "ids": {"type": "array", "items": {"$ref": "#/$defs/uuid"}, "uniqueItems": true},
+    "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "line": {"type": "integer", "minimum": 1},
+    "nullableLine": {"oneOf": [{"$ref": "#/$defs/line"}, {"type": "null"}]},
+    "person": {
+      "type": "object", "required": ["id", "name"],
+      "properties": {
+        "id": {"$ref": "#/$defs/uuid"},
+        "name": {"type": "string"},
+        "role": {"type": "string"},
+        "archivedAt": {"type": ["string", "null"], "format": "date-time"}
+      }
+    },
+    "attendee": {
+      "type": "object", "required": ["line", "source", "name", "status", "candidates"],
+      "properties": {
+        "line": {"$ref": "#/$defs/nullableLine"},
+        "source": {"type": "string"},
+        "name": {"type": "string"},
+        "status": {"enum": ["matched", "missing", "ambiguous", "self", "archived", "occupied", "will_create"]},
+        "candidates": {"$ref": "#/$defs/ids"}
+      }
+    },
+    "mention": {
+      "type": "object", "required": ["line", "name", "candidates", "attendanceHint"],
+      "properties": {
+        "line": {"$ref": "#/$defs/line"},
+        "name": {"type": "string"},
+        "candidates": {"$ref": "#/$defs/ids"},
+        "attendanceHint": {"type": "boolean"}
+      }
+    },
+    "action": {
+      "type": "object", "required": ["line", "id", "source", "body", "owner", "status", "candidates", "problems"],
+      "properties": {
+        "line": {"$ref": "#/$defs/line"},
+        "id": {"$ref": "#/$defs/uuid"},
+        "source": {"type": "string"},
+        "body": {"type": "string"},
+        "owner": {"type": "string"},
+        "ownerId": {"$ref": "#/$defs/uuid"},
+        "status": {"enum": ["matched", "missing", "ambiguous", "self", "archived", "unresolved", "inferred"]},
+        "candidates": {"$ref": "#/$defs/ids"},
+        "dueAt": {"type": "string", "format": "date-time"},
+        "problems": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
