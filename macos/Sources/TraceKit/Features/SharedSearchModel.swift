@@ -82,12 +82,12 @@ final class SharedSearchModel {
     func setScope(_ scope: SharedSearchScope?) {
         guard scope != self.scope else { return }
         self.scope = scope
+        unsupported = false
         reset()
     }
 
     func reset() {
         query = ""
-        unsupported = false
         invalidate()
     }
 
@@ -95,7 +95,7 @@ final class SharedSearchModel {
         guard value != query else { return }
         query = value
         invalidate()
-        guard !trimmedQuery.isEmpty, !queryTooLong, scope != nil, !unsupported else { return }
+        guard accepts(value) else { return }
         let request = Request(generation: generation, query: trimmedQuery, cursor: nil)
         let debounce = debounce
         loading = true
@@ -103,6 +103,12 @@ final class SharedSearchModel {
             do { try await Task.sleep(for: debounce) } catch { return }
             self?.enqueue(request)
         }
+    }
+
+    func accepts(_ value: String) -> Bool {
+        guard scope != nil, !unsupported else { return false }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed.unicodeScalars.count <= 160 && !trimmed.utf8.contains(0)
     }
 
     func more() {

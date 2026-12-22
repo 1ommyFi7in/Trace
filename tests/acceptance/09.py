@@ -36,6 +36,10 @@ def check_release(root):
     helper = bundle / 'Contents/Helpers/trace-core'
     subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True, timeout=15)
     check_build_symbols(bundle, helper, development=False)
+    metadata = subprocess.check_output(['go', 'version', '-m', helper], text=True, timeout=15,
+                                       env=dict(os.environ, GOTELEMETRY='off'))
+    require(not any(line.lstrip().startswith(('build\tvcs=', 'build\tvcs.')) for line in metadata.splitlines()),
+            'Release helper содержит VCS-метаданные рабочей копии')
     home = root / 'empty release home'
     home.mkdir()
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=os.defpath, GOTELEMETRY='off',

@@ -37,6 +37,26 @@ final class SharedSearchSnippetTests: XCTestCase {
         XCTAssertEqual(SharedSearchSnippet(source, query: "%_").match, "%_")
     }
 
+    func testLeadingContextPrefersAWholeWordWithinBudget() {
+        let snippet = SharedSearchSnippet("Длинное синтетическое название проекта экспедиция", query: "экспедиция")
+        XCTAssertEqual(snippet.before, "…проекта ")
+        XCTAssertEqual(snippet.match, "экспедиция")
+    }
+
+    func testLeadingContextCanDropAnIncompleteWordBeforeASpace() {
+        let snippet = SharedSearchSnippet("Длиннейшеесверхслово ключ экспедиция", query: "экспедиция")
+        XCTAssertEqual(snippet.before, "…ключ ")
+        XCTAssertEqual(snippet.match, "экспедиция")
+    }
+
+    func testMatchInsideLongWordKeepsTrailingLettersOfContext() {
+        let word = String(repeating: "я", count: 28) + "экспедиция" + "ию"
+        let snippet = SharedSearchSnippet(word, query: "экспедиция")
+        XCTAssertEqual(snippet.before, "…" + String(repeating: "я", count: 14))
+        XCTAssertEqual(snippet.match, "экспедиция")
+        XCTAssertEqual(snippet.after, "ию")
+    }
+
     func testNonmatchingTitleIsNormalizedAndElidedVisually() {
         let source = "Карточка\n\t" + String(repeating: "🚀", count: 150)
         let snippet = SharedSearchSnippet(source, query: "роль")

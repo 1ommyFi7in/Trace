@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-debug}
 version=0.2.0
-build_number=2
+build_number=3
 architecture=$(uname -m)
 case "$architecture" in
   arm64) go_arch=arm64 ;;
@@ -35,7 +35,11 @@ if [[ ! -s "$icon_cache/Trace.icns" ]]; then
   mv -f "$stage/Trace.icns" "$icon_cache/Trace.icns"
 fi
 install -m 644 "$icon_cache/Trace.icns" "$contents/Resources/Trace.icns"
-(cd backend && CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -tags "$go_tags" -mod=readonly -trimpath -ldflags "-X main.profile=$profile -X main.build=$version" -o "$contents/Helpers/trace-core" ./cmd/trace-core)
+go_args=(-tags "$go_tags" -mod=readonly -trimpath)
+if [[ "$mode" == release ]]; then
+  go_args+=(-buildvcs=false)
+fi
+(cd backend && CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build "${go_args[@]}" -ldflags "-X main.profile=$profile -X main.build=$version" -o "$contents/Helpers/trace-core" ./cmd/trace-core)
 swift_args=(--package-path macos -c "$mode")
 if [[ "$mode" == smoke ]]; then
   swift_args=(--package-path macos --scratch-path "$root/swift" -c release -Xswiftc -DTRACE_RELEASE_SMOKE)

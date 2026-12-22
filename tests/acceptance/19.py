@@ -140,6 +140,8 @@ def run(artifacts):
               flush=True)
         checks = TRACE["launch_smoke"](app, cluster, files, "shared-search", host, artifacts)
         require(checks == dict(commands="local+escape", keyboard="shortcut+arrows+return",
+                               handoff="return-stays-local+down-return-preserves-query",
+                               mouse="offer+clear+refocus",
                                scope="shared-only", navigation="entry+person+project+draft-guard",
                                query="replacement+empty+more", layout="wide+compact+light+dark"),
                 "Неполный UI сценарий")

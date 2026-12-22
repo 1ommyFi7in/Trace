@@ -1516,16 +1516,12 @@ private extension ReleaseSmokeHarness {
         let draft = "Синтетический несохранённый черновик"
 
         try await adaptiveAppearance(.light, model: model, window: window)
-        try shortcut("k", code: 40, window: window)
-        let palette = try await wait("local_command_palette") {
-            guard let sheet = window.attachedSheet, sheet.firstResponder is NSTextView,
-                  nativeLabel("palette-row:Обзор", window: sheet) != nil else { return nil as NSWindow? }
-            return sheet
-        }
+        let palette = try await openLocalCommandPalette(window)
         try key("экспедиция", code: 0, window: palette)
         try await checkRendered(palette, step: "commands_keep_local_filter", label: "palette-commands-empty")
         try key("\u{1b}", code: 53, window: palette)
         _ = try await wait("local_command_palette_escape") { window.attachedSheet == nil ? true : nil }
+        try await checkSharedSearchOffer(window)
 
         let sheet = try await openSharedSearch(window)
         try await replaceSharedQuery("экспедиция", sheet: sheet)
@@ -1637,8 +1633,84 @@ private extension ReleaseSmokeHarness {
             return visibleLabel(project, window: window)
         }
         return ["commands": "local+escape", "keyboard": "shortcut+arrows+return", "scope": "shared-only",
+                "handoff": "return-stays-local+down-return-preserves-query",
+                "mouse": "offer+clear+refocus",
                 "navigation": "entry+person+project+draft-guard", "query": "replacement+empty+more",
                 "layout": "wide+compact+light+dark"]
+    }
+
+    func openLocalCommandPalette(_ window: NSWindow) async throws -> NSWindow {
+        try shortcut("k", code: 40, window: window)
+        return try await wait("local_command_palette") {
+            guard let sheet = window.attachedSheet, sheet.firstResponder is NSTextView,
+                  nativeLabel("palette-row:Обзор", window: sheet) != nil else { return nil as NSWindow? }
+            return sheet
+        }
+    }
+
+    func checkSharedSearchOffer(_ window: NSWindow) async throws {
+        let phrase = "синтетическая экспедиция"
+        let offer = try await openLocalCommandPalette(window)
+        try key(phrase, code: 0, window: offer)
+        try await checkRendered(offer, step: "shared_offer_no_commands", label: "palette-commands-empty")
+        try await checkRendered(offer, step: "shared_offer_visible", label: "palette-search-phrase")
+        try key("\r", code: 36, window: offer)
+        // Allow SwiftUI to render a mode change and the normal search debounce to elapse.
+        try await Task.sleep(for: .milliseconds(350))
+        let labels = accessibilityStrings(offer)
+        guard window.attachedSheet === offer, (offer.firstResponder as? NSTextView)?.string == phrase,
+              labels.contains("command-palette"), labels.contains("palette-commands-empty"),
+              labels.contains("palette-search-phrase"), !labels.contains("palette-search-phrase-selected"),
+              !labels.contains(where: { $0.hasPrefix("shared-search") }) else {
+            throw ReleaseSmokeModel.Failure.check("shared_offer_return_stays_local")
+        }
+
+        try key("\u{f701}", code: 125, window: offer)
+        try await checkRendered(offer, step: "shared_offer_down_selects", label: "palette-search-phrase-selected")
+        try key("\r", code: 36, window: offer)
+        let shared = try await wait("shared_offer_preserves_query") {
+            guard let sheet = window.attachedSheet, (sheet.firstResponder as? NSTextView)?.string == phrase,
+                  nativeLabel("shared-search", window: sheet) != nil,
+                  accessibilityStrings(sheet).contains("shared-search-query:" + phrase) else { return nil as NSWindow? }
+            return sheet
+        }
+        try await checkRendered(shared, step: "shared_offer_query_finds_entry", label: "shared-search-row:" + sharedID(1))
+        try key("\u{1b}", code: 53, window: shared)
+        _ = try await wait("shared_offer_escape") { window.attachedSheet == nil ? true : nil }
+
+        let mousePalette = try await openLocalCommandPalette(window)
+        try key(phrase, code: 0, window: mousePalette)
+        try await checkRendered(mousePalette, step: "shared_offer_before_clear", label: "palette-search-phrase")
+        try await press("palette-clear", window: mousePalette)
+        _ = try await wait("shared_offer_command_clear_refocus") {
+            guard window.attachedSheet === mousePalette,
+                  (mousePalette.firstResponder as? NSTextView)?.string.isEmpty == true,
+                  nativeLabel("palette-row:Обзор", window: mousePalette) != nil,
+                  nativeLabel("palette-search-phrase", window: mousePalette) == nil else { return nil as Bool? }
+            return true
+        }
+        try key(phrase, code: 0, window: mousePalette)
+        try await press("palette-search-phrase", window: mousePalette)
+        let mouseShared = try await wait("shared_offer_mouse_preserves_query") {
+            guard let sheet = window.attachedSheet, (sheet.firstResponder as? NSTextView)?.string == phrase,
+                  nativeLabel("shared-search", window: sheet) != nil,
+                  accessibilityStrings(sheet).contains("shared-search-query:" + phrase) else { return nil as NSWindow? }
+            return sheet
+        }
+        try await checkRendered(mouseShared, step: "shared_offer_mouse_finds_entry", label: "shared-search-row:" + sharedID(1))
+        try await press("shared-search-clear", window: mouseShared)
+        _ = try await wait("shared_offer_search_clear_refocus") {
+            let labels = accessibilityStrings(mouseShared)
+            guard window.attachedSheet === mouseShared,
+                  (mouseShared.firstResponder as? NSTextView)?.string.isEmpty == true,
+                  labels.contains("shared-search-query:"),
+                  !labels.contains(where: { $0.hasPrefix("shared-search-row:") }) else { return nil as Bool? }
+            return true
+        }
+        try key("%_", code: 0, window: mouseShared)
+        try await expectSharedSelection(1, sheet: mouseShared, step: "shared_offer_typing_after_clear")
+        try key("\u{1b}", code: 53, window: mouseShared)
+        _ = try await wait("shared_offer_mouse_escape") { window.attachedSheet == nil ? true : nil }
     }
 
     func sharedID(_ index: Int) -> String {

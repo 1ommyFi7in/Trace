@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import TraceKit
 
@@ -42,6 +43,70 @@ final class SharedSearchTests: XCTestCase {
                 modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
                 characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
             XCTAssertEqual(SharedSearchShortcut.matches(event), expected)
+        }
+    }
+
+    func testCommandOfferRequiresDeliberateSelectionAndSendsNothingByDefault() async throws {
+        let fixture = SearchFixture()
+        let search = model(fixture)
+        let phrase = "Синтетическая фраза без команды"
+        var selection = TracePaletteOfferSelection()
+
+        XCTAssertTrue(TracePaletteCommand.matching(phrase, canRefresh: true).isEmpty)
+        XCTAssertTrue(search.accepts(phrase))
+        XCTAssertFalse(selection.allowsSubmit(available: search.accepts(phrase)))
+        XCTAssertEqual(search.query, "")
+        let beforeSelection = await fixture.calls
+        XCTAssertTrue(beforeSelection.isEmpty)
+
+        selection.move(1)
+        XCTAssertTrue(selection.allowsSubmit(available: search.accepts(phrase)))
+        XCTAssertFalse(selection.allowsSubmit(available: false))
+        if selection.allowsSubmit(available: search.accepts(phrase)) { search.update(phrase) }
+        try await waitUntil { await fixture.calls.count == 1 }
+        let afterSelection = await fixture.calls
+        XCTAssertEqual(afterSelection, [SearchFixture.Call(query: phrase, cursor: nil)])
+        await fixture.reply(0, .success(page()))
+        try await waitUntil { !search.loading }
+
+        selection.reset()
+        XCTAssertFalse(selection.allowsSubmit(available: true))
+        selection.move(1)
+        selection.move(-1)
+        XCTAssertFalse(selection.allowsSubmit(available: true))
+    }
+
+    func testCommandOfferRejectsInvalidQueryAndDisconnectedScope() {
+        let search = model(SearchFixture())
+        XCTAssertFalse(search.accepts(" \n "))
+        XCTAssertFalse(search.accepts("a\0b"))
+        XCTAssertTrue(search.accepts(" " + String(repeating: "Я", count: 160) + " "))
+        XCTAssertFalse(search.accepts(String(repeating: "👩🏽‍💻", count: 41)))
+        search.setScope(nil)
+        XCTAssertFalse(search.accepts("запрос"))
+    }
+
+    func testOffscreenRowKeepsItsSizeAndEmphasisInBothThemes() throws {
+        let snippet = SharedSearchSnippet("Первая строка\nДлинное синтетическое название проекта экспедиция", query: "экспедиция")
+        let text = snippet.styled(font: .body)
+        XCTAssertEqual(snippet.match, "экспедиция")
+        XCTAssertNotNil(text.runs.first { $0.foregroundColor == .primary }?.font)
+
+        for scheme: ColorScheme in [.light, .dark] {
+            func render(selected: Bool) throws -> NSImage {
+                let row = TracePaletteRowAppearance(title: Text(text), context: Text("Проект · TRACE-19"),
+                                                   symbol: "folder", tint: .teal, multiline: true, selected: selected)
+                    .frame(width: 266)
+                    .background(TraceTheme.paper)
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: row)
+                return try XCTUnwrap(renderer.nsImage)
+            }
+
+            let resting = try render(selected: false)
+            let selected = try render(selected: true)
+            XCTAssertEqual(resting.size, selected.size)
+            XCTAssertGreaterThan(selected.size.height, 28)
         }
     }
 
@@ -141,6 +206,9 @@ final class SharedSearchTests: XCTestCase {
         search.update("другой запрос")
         XCTAssertTrue(search.unsupported)
         XCTAssertFalse(search.loading)
+        search.reset()
+        XCTAssertFalse(search.accepts("найти фразу"))
+        XCTAssertTrue(search.unsupported)
         let count = await fixture.calls.count
         XCTAssertEqual(count, 1)
         XCTAssertEqual(TracePaletteCommand.matching("Про", canRefresh: false), [.section(.projects)])
