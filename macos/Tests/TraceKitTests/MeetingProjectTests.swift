@@ -91,6 +91,91 @@ final class MeetingProjectTests: XCTestCase {
         await client.close()
     }
 
+    @MainActor
+    func testCardMeetingSelectsItsPersonOnlyAfterSavingAndKeepsPeoplePagination() async throws {
+        let initialID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+        let invitedID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000002"))
+        let invited = TracePerson(id: invitedID, name: "Собеседник", role: "", archivedAt: nil)
+        let script = #"""
+        field() { printf '%s' "$line" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null; }
+        while IFS= read -r line; do
+            id=$(field id) || exit 16
+            case "$(field method)" in
+                people.list)
+                    if cursor=$(field params.cursor) && [ "$cursor" = "$INITIAL" ]; then
+                        data='{"items":[{"id":"'"$INVITED"'","name":"Собеседник","role":"Уточнённая роль"}]}'
+                    else
+                        data='{"items":[{"id":"'"$INITIAL"'","name":"Первый","role":""}],"nextCursor":"'"$INITIAL"'"}'
+                    fi
+                    ;;
+                meeting.agenda)
+                    person=$(field params.personId)
+                    if [ "$person" = "$INITIAL" ]; then
+                        cursor="initial-agenda"
+                    elif [ "$person" = "$INVITED" ]; then
+                        cursor="invited-agenda"
+                    else
+                        exit 17
+                    fi
+                    data='{"mine":[],"theirs":[],"past":[],"goals":[],"nextCursor":"'"$cursor"'"}'
+                    ;;
+                meeting.createWithActions)
+                    [ "$(field params.meeting.private)" = false ] || exit 18
+                    [ "$(field params.meeting.participants.0)" = "$INVITED" ] || exit 19
+                    meeting=$(field params.meeting.id)
+                    if [ "$(field params.meeting.body)" = "Mismatched reply" ]; then
+                        meeting="$INITIAL"
+                    elif [ "$(field params.meeting.body)" = "Delayed reply" ]; then
+                        /bin/sleep 0.15
+                    fi
+                    data='{"meetingId":"'"$meeting"'","actionIds":[]}'
+                    ;;
+                *) exit 20 ;;
+            esac
+            printf '{"v":1,"id":"%s","ok":true,"result":%s}\n' "$id" "$data"
+        done
+        """#
+        let client = CoreClient(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script],
+                                environment: ["INITIAL": initialID.uuidString, "INVITED": invitedID.uuidString])
+        let model = MeetingModel(client: client, isPrivate: false)
+        await model.loadPeople()
+        await model.select(initialID)
+        XCTAssertEqual(model.cursor, "initial-agenda")
+        XCTAssertEqual(model.people.map(\.id), [initialID])
+
+        let rejected = await model.create(MeetingDraft(body: "Mismatched reply"), invitedPerson: invited)
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(model.person, initialID)
+        XCTAssertEqual(model.cursor, "initial-agenda")
+
+        let created = await model.create(MeetingDraft(body: "Общая встреча"), invitedPerson: invited)
+        XCTAssertTrue(created, model.formError ?? "")
+        XCTAssertEqual(model.person, invitedID)
+        XCTAssertEqual(model.cursor, "invited-agenda")
+        XCTAssertEqual(model.peopleCursor, initialID)
+        XCTAssertEqual(model.people.map(\.id), [initialID, invitedID])
+        await model.loadPeople()
+        XCTAssertEqual(model.people.map(\.id), [invitedID, initialID])
+        await model.loadPeople(append: true)
+        XCTAssertEqual(model.people.map(\.id), [initialID, invitedID])
+        XCTAssertEqual(model.people.last?.role, "Уточнённая роль")
+        XCTAssertNil(model.peopleCursor)
+
+        let pending = Task { await model.create(MeetingDraft(body: "Delayed reply"), invitedPerson: invited) }
+        for _ in 0..<100 {
+            if model.busy { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertTrue(model.busy)
+        model.reset()
+        let completedAfterReset = await pending.value
+        XCTAssertFalse(completedAfterReset)
+        XCTAssertNil(model.person)
+        XCTAssertTrue(model.people.isEmpty)
+        XCTAssertNil(model.cursor)
+        await client.close()
+    }
+
     func testProjectHistoryIncludesMeetingsOfAnyStatusInPublicScope() {
         let id = UUID()
         let filters = RelatedSection.meetings.filters(id: id)

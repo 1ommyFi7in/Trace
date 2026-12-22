@@ -172,6 +172,17 @@ struct ReleaseSmokeHarness {
                     }
                     throw error
                 }
+            } else if fixture.phase == "adaptive-workspace" {
+                do {
+                    snapshot = try await adaptiveWorkspace(model: model, window: window)
+                } catch {
+                    let active = window.attachedSheet ?? window
+                    try? await capture(window, name: "failed-adaptive-workspace")
+                    try? accessibilityStrings(active).joined(separator: "\n").write(
+                        to: root.appendingPathComponent("accessibility.txt"), atomically: true, encoding: .utf8
+                    )
+                    throw error
+                }
             } else {
                 snapshot = try await ReleaseSmokeModel.run(fixture.phase, model: model, files: files, observe: observe)
             }
@@ -185,7 +196,7 @@ struct ReleaseSmokeHarness {
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .prettyPrinted]) {
             try? data.write(to: root.appendingPathComponent("ui-result.json"), options: .atomic)
         }
-        if ["macos-layout", "reminders", "focus-markdown"].contains(fixture.phase) {
+        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace"].contains(fixture.phase) {
             model.commandPalettePresented = false
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -645,6 +656,11 @@ struct ReleaseSmokeHarness {
         try await capture(reopened, name: "sidebar-minimum-dark")
         try route(.inbox)
         reopened.setContentSize(NSSize(width: 690, height: 690))
+        let compactDetail = try await wait("narrow_inbox_pane") {
+            if self.visibleLabel("inbox-back", window: reopened) != nil { return true }
+            return self.visibleLabel("inbox-row:" + second, window: reopened) != nil ? false : nil
+        }
+        if compactDetail { try await press("inbox-back", window: reopened) }
         try await checkRendered(reopened, step: "narrow-inbox", label: "inbox-row:" + second)
         try await press("inbox-row:" + second, window: reopened)
         let editor = try await wait("menu_save_editor") { findTextEditor(reopened.contentView, text: second) }
@@ -690,10 +706,12 @@ struct ReleaseSmokeHarness {
         guard await ReleaseSmokeModel.layoutSaved(model, body: edited) else {
             throw ReleaseSmokeModel.Failure.check("menu_save_persisted")
         }
+        try await press("inbox-back", window: reopened)
         try await press("inbox-row:" + first, window: reopened)
         let _ = try await wait("attachment_switch_away") {
             ReleaseSmokeModel.layoutSelection(model) == first ? true : nil
         }
+        try await press("inbox-back", window: reopened)
         try await press("inbox-row:" + edited, window: reopened)
         let _ = try await wait("attachment_switch_back") {
             ReleaseSmokeModel.layoutSelection(model) == edited &&
@@ -1034,7 +1052,7 @@ struct ReleaseSmokeHarness {
     }
 
     private func press(_ text: String, window: NSWindow) async throws {
-        let label = try await wait("native_button_placement") {
+        let label = try await wait("native_button_placement:" + text) {
             guard let label = nativeLabel(text, window: window), !label.visibleRect.isEmpty else {
                 return nil as SmokeRenderedLabel?
             }
@@ -1118,7 +1136,7 @@ struct ReleaseSmokeHarness {
 
     private func bitmap(_ window: NSWindow) throws -> NSBitmapImageRep {
         guard let content = window.contentView,
-              let view = ["layout", "usability", "macos-layout"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
+              let view = ["layout", "usability", "macos-layout", "adaptive-workspace"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
               view.window === window,
               let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw ReleaseSmokeModel.Failure.check("capture")
@@ -1132,7 +1150,7 @@ struct ReleaseSmokeHarness {
     private func capture(_ window: NSWindow, name: String) async throws {
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace"].contains(fixture.phase), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
             image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
         } else {
@@ -1160,7 +1178,7 @@ struct ReleaseSmokeHarness {
         configuration.width = Int(window.frame.width * window.backingScaleFactor)
         configuration.height = Int(window.frame.height * window.backingScaleFactor)
         configuration.showsCursor = false
-        if ["reminders", "focus-markdown"].contains(fixture.phase) {
+        if ["reminders", "focus-markdown", "adaptive-workspace"].contains(fixture.phase) {
             configuration.includeChildWindows = true
         }
         configuration.ignoreShadowsSingleWindow = true
@@ -1168,5 +1186,278 @@ struct ReleaseSmokeHarness {
     }
     #endif
 
+}
+
+@MainActor
+private extension ReleaseSmokeHarness {
+    func adaptiveWorkspace(model: WorkspaceModel, window: NSWindow) async throws -> [String: String] {
+        let original = "Синтетическая запись для проверки адаптивного редактора"
+        let updated = "**Синтетический черновик**"
+        let row = "inbox-row:" + original
+
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try route(.inbox)
+        try await press(row, window: window)
+        _ = try await wait("wide_inbox_has_both_panes") {
+            guard self.visibleLabel(row, window: window) != nil,
+                  self.visibleInboxSearch(window) != nil,
+                  self.findTextEditor(window.contentView, text: original) != nil,
+                  self.visibleLabel("inbox-back", window: window) == nil else { return nil as Bool? }
+            return true
+        }
+        try await capture(window, name: "inbox-wide-light")
+        try await adaptiveAppearance(.dark, model: model, window: window)
+        try await capture(window, name: "inbox-wide-dark")
+
+        let wideEditor = try await wait("wide_editor_can_be_focused") {
+            self.findTextEditor(window.contentView, text: original)
+        }
+        guard window.makeFirstResponder(wideEditor) else {
+            throw ReleaseSmokeModel.Failure.check("wide_editor_focus")
+        }
+        let selection = NSRange(location: 4, length: 9)
+        wideEditor.setSelectedRange(selection)
+
+        window.setContentSize(NSSize(width: 690, height: 500))
+        let editor = try await wait("compact_inbox_has_editor_space") {
+            guard let content = window.contentView, content.bounds.width <= 720,
+                  let editor = self.findTextEditor(content, text: original),
+                  editor.bounds.width >= 280,
+                  self.visibleLabel(row, window: window) == nil,
+                  self.visibleInboxSearch(window) == nil,
+                  self.visibleLabel("inbox-back", window: window) != nil else { return nil as NSTextView? }
+            return editor
+        }
+        guard editor === wideEditor, window.firstResponder === editor, editor.selectedRange() == selection else {
+            throw ReleaseSmokeModel.Failure.check("resize_preserves_native_focus_and_selection")
+        }
+        try await capture(window, name: "inbox-compact-dark")
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try await capture(window, name: "inbox-compact-light")
+
+        guard window.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("compact_edit_focus") }
+        try key("a", code: 0, modifiers: .command, window: window)
+        try key(updated, code: 0, window: window)
+        _ = try await wait("compact_edit_input") {
+            ReleaseSmokeModel.usabilityHasDraft(model, updated) && editor.string == updated ? true : nil
+        }
+        try await checkInboxDraftGuard(model: model, window: window, row: row, original: original, updated: updated)
+        try key("f", code: 3, modifiers: .command, window: window)
+        let search = try await wait("cmd_f_returns_to_list_and_focuses_search") {
+            guard let field = self.visibleInboxSearch(window),
+                  let fieldEditor = field.currentEditor() as? NSTextView,
+                  window.firstResponder === fieldEditor,
+                  self.visibleLabel(row, window: window) != nil,
+                  self.findTextEditor(window.contentView, text: updated) == nil else { return nil as NSTextField? }
+            return field
+        }
+        try await checkPinnedSearch(search, row: row, window: window)
+        try key("синтетический запрос без совпадений", code: 0, window: window)
+        try await checkRendered(window, step: "inbox_filter_empty", label: "inbox-search-empty")
+        guard visibleLabel(row, window: window) == nil,
+              visibleInboxSearch(window) != nil,
+              ReleaseSmokeModel.usabilityHasDraft(model, updated) else {
+            throw ReleaseSmokeModel.Failure.check("empty_search_retains_draft")
+        }
+        try await capture(window, name: "inbox-empty-compact-light")
+        try await press("inbox-search-clear", window: window)
+        _ = try await wait("cleared_search_is_focused") {
+            guard let field = self.visibleInboxSearch(window), let editor = field.currentEditor() as? NSTextView,
+                  window.firstResponder === editor && editor.string.isEmpty else { return nil as Bool? }
+            return true
+        }
+        try key("проверки адаптивного редактора", code: 0, window: window)
+        _ = try await wait("unique_filtered_row") { self.visibleLabel(row, window: window) }
+        try key("\r", code: 36, window: window)
+        _ = try await wait("compact_reopened_unchanged_source") {
+            self.findTextEditor(window.contentView, text: updated)
+        }
+        try await press("inbox-back", window: window)
+        try await press(row, window: window)
+        let reopened = try await wait("compact_back_button_preserves_source") {
+            self.findTextEditor(window.contentView, text: updated)
+        }
+        guard window.makeFirstResponder(reopened) else {
+            throw ReleaseSmokeModel.Failure.check("focus_editor_before_escape")
+        }
+        try key("\u{1b}", code: 53, window: window)
+        _ = try await wait("compact_escape_returns_to_list") {
+            self.visibleLabel(row, window: window)
+        }
+        try await press(row, window: window)
+        _ = try await wait("compact_escape_preserves_source") {
+            self.findTextEditor(window.contentView, text: updated)
+        }
+        try await press("Сохранить", window: window)
+        try await checkRendered(window, step: "compact_save_result", label: "Изменения сохранены")
+
+        try await adaptiveCards(model: model, window: window)
+        return ["inbox": "pinned-search+empty+open+back+draft-guard+save",
+                "cards": "person+project+personal+meeting", "actions": "edit+project-meeting+person-meeting-saved+inbox-save",
+                "keyboard": "find+return+escape+resize-focus", "size": "wide+compact", "theme": "light+dark"]
+    }
+
+    func checkInboxDraftGuard(model: WorkspaceModel, window: NSWindow, row: String,
+                              original: String, updated: String) async throws {
+        try await press("inbox-back", window: window)
+        try await press("inbox-row:Синтетическая строка для прокрутки 33", window: window)
+        let alert = try await wait("changing_record_prompts_for_draft") {
+            NSApp.windows.first { candidate in
+                guard candidate.isVisible else { return false }
+                let labels = self.accessibilityStrings(candidate)
+                return labels.contains("Отбросить изменения") && labels.contains("Остаться")
+            }
+        }
+        guard ReleaseSmokeModel.layoutSelection(model) == original,
+              ReleaseSmokeModel.usabilityHasDraft(model, updated) else {
+            throw ReleaseSmokeModel.Failure.check("record_switch_mutates_unsaved_draft")
+        }
+        try key("\u{1b}", code: 53, window: alert)
+        _ = try await wait("cancel_record_switch_stays_on_list") {
+            guard let row = self.visibleLabel(row, window: window),
+                  !self.accessibilityStrings(alert).contains("Отбросить изменения") else { return nil as SmokeRenderedLabel? }
+            return row
+        }
+        try await press(row, window: window)
+        _ = try await wait("draft_survives_cancelled_record_switch") {
+            self.findTextEditor(window.contentView, text: updated)
+        }
+    }
+
+    func adaptiveCards(model: WorkspaceModel, window: NSWindow) async throws {
+        let person = "Вымышленный специалист по подготовке испытаний адаптивного интерфейса"
+        let project = "Синтетический проект по проверке адаптивных списков и карточек"
+        let personal = "**Синтетическая личная заметка**"
+        let personalRow = "personal-row:Синтетическая личная заметка"
+
+        try await adaptiveAppearance(.dark, model: model, window: window)
+        try route(.people)
+        try await press("directory-row:" + person, window: window)
+        try await checkRendered(window, step: "compact_long_person", label: person)
+        _ = try await wait("compact_person_title_and_action") {
+            guard let title = self.visibleLabel(person, window: window),
+                  title.visibleRect.height >= title.bounds.height - 1,
+                  self.visibleLabel("directory-edit", window: window) != nil,
+                  self.visibleLabel("directory-row:" + person, window: window) == nil else { return nil as Bool? }
+            return true
+        }
+        try await capture(window, name: "person-compact-dark")
+        try await press("directory-edit", window: window)
+        try await dismissAdaptiveSheet(window, content: "directory-save", cancel: "directory-cancel")
+        try await press("directory-back", window: window)
+        _ = try await wait("directory_returns_to_list") {
+            self.visibleLabel("directory-row:" + person, window: window)
+        }
+        try await press("directory-row:" + person, window: window)
+        try await press("directory-person-meeting", window: window)
+        let personMeeting = try await wait("person_card_opens_1_to_1") { window.attachedSheet }
+        try await checkRendered(personMeeting, step: "person_card_presets_1_to_1_contact",
+                                label: "meeting-person-name:" + person)
+        try await capture(window, name: "person-meeting-compact-dark")
+        let meetingBody = "**Синтетический итог встречи один на один**"
+        let editor = try await wait("person_card_1_to_1_body_editor") {
+            self.findTextEditor(personMeeting.contentView, text: "")
+        }
+        guard personMeeting.makeFirstResponder(editor) else {
+            throw ReleaseSmokeModel.Failure.check("person_card_1_to_1_editor_focus")
+        }
+        try key(meetingBody, code: 0, window: personMeeting)
+        _ = try await wait("person_card_1_to_1_body_entered") { editor.string == meetingBody ? true : nil }
+        try await press("meeting-save", window: personMeeting)
+        _ = try await wait("person_card_1_to_1_saved") { window.attachedSheet == nil ? true : nil }
+        try await checkRendered(window, step: "person_card_1_to_1_appears_in_agenda", label: meetingBody)
+
+        window.setContentSize(NSSize(width: 1120, height: 740))
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try route(.projects)
+        try await press("directory-row:" + project, window: window)
+        _ = try await wait("wide_project_title_and_action") {
+            guard self.visibleLabel(project, window: window) != nil,
+                  self.visibleLabel("directory-row:" + project, window: window) != nil else { return nil as SmokeRenderedLabel? }
+            return self.visibleLabel("directory-project-meeting", window: window)
+        }
+        try await capture(window, name: "project-wide-light")
+        window.setContentSize(NSSize(width: 690, height: 500))
+        try await adaptiveAppearance(.dark, model: model, window: window)
+        try await press("directory-project-meeting", window: window)
+        try await dismissAdaptiveSheet(window, content: "markdown-preview-meeting-body", cancel: "meeting-cancel")
+        try await pickMenuOption("Синтетический второй собеседник", using: "meeting-person", in: window)
+        try await checkRendered(window, step: "compact_empty_meeting_agenda", label: "meeting-agenda-empty")
+        try await capture(window, name: "meeting-compact-dark")
+        try await press("meeting-create", window: window)
+        try await dismissAdaptiveSheet(window, content: "markdown-preview-meeting-body", cancel: "meeting-cancel")
+
+        try await press("sidebar-personal", window: window)
+        try await press(personalRow, window: window)
+        try await checkRendered(window, step: "compact_personal_markdown", label: "Синтетическая личная заметка")
+        _ = try await wait("personal_renders_without_markdown_delimiters") {
+            self.visibleLabel("Синтетическая личная заметка", window: window)
+        }
+        guard visibleLabel(personalRow, window: window) == nil else {
+            throw ReleaseSmokeModel.Failure.check("compact_personal_detail_only")
+        }
+        try await capture(window, name: "personal-compact-dark")
+        try await press("personal-edit", window: window)
+        let sheet = try await wait("personal_editor_sheet") { window.attachedSheet }
+        _ = try await wait("personal_markdown_source") { self.findTextEditor(sheet.contentView, text: personal) }
+        try await dismissAdaptiveSheet(window, content: "markdown-preview-Текст личной записи", cancel: "personal-cancel")
+        try await press("personal-back", window: window)
+        _ = try await wait("personal_returns_to_list") { self.visibleLabel(personalRow, window: window) }
+    }
+
+    func adaptiveAppearance(_ appearance: TraceAppearance, model: WorkspaceModel, window: NSWindow) async throws {
+        model.appearance = appearance
+        let expected: NSAppearance.Name = appearance == .dark ? .darkAqua : .aqua
+        _ = try await wait("adaptive_appearance") {
+            window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == expected ? true : nil
+        }
+    }
+
+    func dismissAdaptiveSheet(_ window: NSWindow, content: String, cancel: String) async throws {
+        let sheet = try await wait("adaptive_action_opens_sheet:" + content) { window.attachedSheet }
+        try await checkRendered(sheet, step: "adaptive_action_sheet_content:" + content, label: content)
+        if visibleLabel(cancel, window: sheet) != nil {
+            try await press(cancel, window: sheet)
+        } else {
+            try key("\u{1b}", code: 53, window: sheet)
+        }
+        _ = try await wait("adaptive_sheet_dismissed:" + content) {
+            window.attachedSheet == nil && window.isKeyWindow ? true : nil
+        }
+    }
+
+    func visibleInboxSearch(_ window: NSWindow) -> NSTextField? {
+        guard let search = filterField(window.contentView), !search.isHiddenOrHasHiddenAncestor,
+              !search.visibleRect.isEmpty else { return nil }
+        return search
+    }
+
+    func visibleLabel(_ text: String, window: NSWindow) -> SmokeRenderedLabel? {
+        guard let label = nativeLabel(text, window: window), !label.visibleRect.isEmpty else { return nil }
+        return label
+    }
+
+    func checkPinnedSearch(_ search: NSTextField, row: String, window: NSWindow) async throws {
+        let scroll = try await wait("inbox_rows_are_scrollable") {
+            self.visibleLabel(row, window: window)?.enclosingScrollView
+        }
+        let clip = scroll.contentView
+        let origin = clip.bounds.origin
+        let fieldFrame = search.convert(search.bounds, to: nil)
+        let rowListFrame = scroll.convert(scroll.bounds, to: nil)
+        guard fieldFrame.minY >= rowListFrame.maxY - 1 else {
+            throw ReleaseSmokeModel.Failure.check("inbox_search_above_rows")
+        }
+        clip.scroll(to: NSPoint(x: origin.x, y: origin.y + 440))
+        scroll.reflectScrolledClipView(clip)
+        _ = try await wait("inbox_search_stays_visible_while_rows_scroll") {
+            guard abs(clip.bounds.origin.y - origin.y) > 80,
+                  search.convert(search.bounds, to: nil) == fieldFrame,
+                  search.visibleRect.height >= search.bounds.height - 1 else { return nil as Bool? }
+            return true
+        }
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+    }
 }
 #endif

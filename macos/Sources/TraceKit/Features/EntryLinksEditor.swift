@@ -9,7 +9,7 @@ struct EntryLinksEditor: View {
 
     var body: some View {
         DisclosureGroup("Тип записи и связи", isExpanded: $showPeople) {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 Picker("Тип", selection: Binding(get: { inbox.links?.kind ?? entry.kind },
                                                  set: { inbox.links?.kind = $0 })) {
                     ForEach(kinds, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
@@ -55,7 +55,7 @@ struct EntryLinksEditor: View {
                         ))
                     }
                 }
-                HStack {
+                TraceChoiceRow {
                     if resources.peopleCursor != nil {
                         Button("Ещё люди") { Task { await resources.more(.people) } }
                     }
@@ -72,7 +72,7 @@ struct EntryLinksEditor: View {
                     Button("Повторить загрузку") { Task { await resources.loadCatalog() } }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, TraceSpacing.inline)
         }
         .onChange(of: showPeople) { _, opened in
             if opened { Task { await resources.loadCatalog() } }

@@ -22,14 +22,16 @@ struct PersonalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TraceChoiceRow {
-                Picker("Личный раздел", selection: $tab) {
-                    ForEach(PersonalTab.allCases) { Text($0.title).tag($0) }
+            HStack {
+                ViewThatFits(in: .horizontal) {
+                    tabs.pickerStyle(.segmented).fixedSize()
+                    tabs.pickerStyle(.menu)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 430)
-                Button("Закрыть личный раздел", systemImage: "lock", action: close).traceAction(primary: true)
+                Spacer()
+                ViewThatFits(in: .horizontal) {
+                    closeButton("Закрыть личный раздел").fixedSize()
+                    closeButton("Закрыть").fixedSize()
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(TraceSpacing.related)
@@ -49,6 +51,20 @@ struct PersonalView: View {
         }
         .traceSectionBackground(.purple)
     }
+
+    private var tabs: some View {
+        Picker("Личный раздел", selection: $tab) {
+            ForEach(PersonalTab.allCases) { Text($0.title).tag($0) }
+        }
+        .labelsHidden()
+    }
+
+    private func closeButton(_ title: String) -> some View {
+        Button(title, systemImage: "lock", action: close)
+            .traceAction()
+            .accessibilityLabel("Закрыть личный раздел")
+            .help("Закрыть личный раздел")
+    }
 }
 
 private struct PersonalNotesView: View {
@@ -58,10 +74,66 @@ private struct PersonalNotesView: View {
     @State private var creationKind = PersonalNoteKind.feedback
     @State private var editing = false
     @State private var saving = false
+    @State private var originalDraft = PersonalDraft()
+    @State private var confirmDiscard = false
+    @State private var detailPresented = false
+    @State private var wide = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    @State private var focusSearchOnAppear = false
+
+    private var visibleRows: [TraceEntry] {
+        model.rows.filter { LocalListFilter.includes(query, values: [$0.body, label($0)]) }
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
+        TraceRecordSplit(detailPresented: $detailPresented, hasDetail: model.selection != nil,
+                         accessibilityPrefix: "personal", onBack: requestSearchFocus, find: showSearch,
+                         onWidthClassChange: { wide = $0 }) {
+            VStack(spacing: 0) {
+                listHeader
+                Divider()
+                if let error = model.error {
+                    VStack(alignment: .leading) {
+                        TraceNotice(message: error)
+                        Button("Повторить") { Task { await reload() } }
+                    }
+                    .padding(TraceSpacing.related)
+                }
+                records
+                if model.nextCursor != nil {
+                    Button("Показать ещё") { Task { await model.load(append: true) } }
+                        .disabled(model.busy)
+                        .padding(8)
+                }
+            }
+            .background(TraceTheme.paper)
+        } detail: {
+            detail
+        }
+        .onChange(of: model.selection?.id, initial: true) { _, id in
+            detailPresented = id != nil
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if focused { detailPresented = false }
+        }
+        .task { await reload() }
+        .sheet(isPresented: $editing) { editor }
+    }
+
+    private var listHeader: some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            TraceListSearch(query: $query, label: "Найти личную запись", identifier: "personal-search",
+                            focus: $searchFocused, submit: {
+                if let first = visibleRows.first { choose(first) }
+            })
+            .smokeRenderedLabel("personal-search")
+            .task(id: focusSearchOnAppear) {
+                guard focusSearchOnAppear else { return }
+                searchFocused = true
+                focusSearchOnAppear = false
+            }
+            TraceChoiceRow {
                 Picker("Человек", selection: Binding(get: { model.person }, set: { id in
                     Task { await model.filter(id) }
                 })) {
@@ -70,11 +142,13 @@ private struct PersonalNotesView: View {
                         Text(person.pickerLabel(in: model.people)).tag(Optional(person.id))
                     }
                 }
+                .labelsHidden()
                 .disabled(model.busy)
+                .accessibilityLabel("Фильтр по человеку")
+                .help("Фильтр по человеку")
                 if model.peopleCursor != nil {
                     Button("Ещё люди") { Task { await model.loadPeople(append: true) } }.disabled(model.busy)
                 }
-                Spacer()
                 if let person = model.people.first(where: { $0.id == model.person }), person.archivedAt == nil {
                     Menu {
                         Button("Новая заметка обратной связи") { create(.feedback) }
@@ -85,79 +159,103 @@ private struct PersonalNotesView: View {
                     .disabled(model.busy)
                 }
             }
-            .padding(13)
-
-            if let error = model.error {
-                HStack {
-                    TraceNotice(message: error)
-                    Button("Повторить") { Task { await reload() } }
-                }
-                .padding(8)
-            }
-            TraceRecordSplit {
-                VStack {
-                    if model.rows.isEmpty && !model.busy && model.error == nil {
-                        ContentUnavailableView("Личных записей пока нет", systemImage: "lock",
-                                               description: Text(model.people.isEmpty
-                                                 ? "Сначала добавьте человека в разделе «Люди»."
-                                                 : "Выберите человека выше, затем нажмите «Добавить»."))
-                    } else {
-                        List(selection: Binding(get: { model.selection?.id }, set: { id in
-                            model.select(model.rows.first { $0.id == id })
-                        })) {
-                            ForEach(model.rows) { entry in
-                                HStack(spacing: TraceSpacing.related) {
-                                    TraceGlyph(symbol: entry.kind == "goal" ? "target" : "lock.doc", tint: .purple)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(TraceMarkdown.summary(entry.body)).font(.body.weight(.medium)).lineLimit(2)
-                                        Text(label(entry)).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.vertical, 4)
-                                .tag(entry.id)
-                            }
-                        }
-                        .listStyle(.inset)
-                        .scrollContentBackground(.hidden)
-                    }
-                    if model.nextCursor != nil {
-                        Button("Показать ещё") { Task { await model.load(append: true) } }
-                            .disabled(model.busy)
-                    }
-                }
-                .background(TraceTheme.paper)
-            } detail: {
-                if let entry = model.selection {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 11) {
-                            TraceSectionHeading(label(entry), symbol: "lock.doc", tint: .purple)
-                            Button("Изменить", systemImage: "square.and.pencil") { edit(entry) }
-                                .traceAction()
-                                .help("Изменить личную запись")
-                                .disabled(model.busy)
-                            Text(TraceMarkdown.summary(entry.body)).font(.system(size: 15)).lineSpacing(4)
-                                .textSelection(.enabled).smokeRenderedLabel(entry.body)
-                                .tracePanel()
-                            if entry.kind == "goal" {
-                                Divider()
-                                Text("Результат").font(.headline)
-                                if let result = entry.goalResult {
-                                    Text(TraceMarkdown.summary(result)).textSelection(.enabled)
-                                } else {
-                                    Text("Результат пока не записан").foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                    }
-                } else {
-                    ContentUnavailableView("Выберите запись", systemImage: "doc.text")
-                }
-            }
         }
-        .task { await reload() }
-        .sheet(isPresented: $editing) { editor }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(TraceSpacing.related)
+    }
+
+    @ViewBuilder private var records: some View {
+        if visibleRows.isEmpty && !model.busy && model.error == nil {
+            if LocalListFilter.active(query) {
+                ContentUnavailableView {
+                    Label("Ничего не найдено", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("Очистить поиск") { query = "" }
+                }
+            } else {
+                ContentUnavailableView("Личных записей пока нет", systemImage: "lock",
+                                       description: Text(model.people.isEmpty
+                                         ? "Сначала добавьте человека в разделе «Люди»."
+                                         : model.person == nil
+                                           ? "Выберите человека, чтобы добавить заметку или цель."
+                                           : "Нажмите «Добавить», чтобы создать заметку или цель."))
+            }
+        } else {
+            List(selection: Binding(get: {
+                (wide || detailPresented) && visibleRows.contains(where: { $0.id == model.selection?.id })
+                    ? model.selection?.id : nil
+            }, set: { id in
+                if let entry = visibleRows.first(where: { $0.id == id }) { choose(entry) }
+            })) {
+                ForEach(visibleRows) { entry in
+                    let summary = TraceMarkdown.summary(entry.body)
+                    HStack(spacing: TraceSpacing.related) {
+                        TraceGlyph(symbol: symbol(entry), tint: .purple)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(summary).font(.body.weight(.medium)).lineLimit(2)
+                            Text(label(entry)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .padding(.vertical, 4)
+                    .tag(entry.id)
+                    .smokeRenderedLabel("personal-row:" + String(summary.characters))
+                }
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let entry = model.selection {
+            ScrollView {
+                VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                    TraceChoiceRow {
+                        TraceSectionHeading(label(entry), symbol: symbol(entry), tint: .purple)
+                        Button("Изменить", systemImage: "square.and.pencil") { edit(entry) }
+                            .traceAction()
+                            .help("Изменить личную запись")
+                            .disabled(model.busy)
+                            .smokeRenderedLabel("personal-edit")
+                    }
+                    Divider()
+                    TraceMarkdownPreview(source: entry.body)
+                        .smokeRenderedLabel(entry.body)
+                    if entry.kind == "goal" {
+                        Divider()
+                        Text("Результат").font(.headline).accessibilityAddTraits(.isHeader)
+                        if let result = entry.goalResult, !result.isEmpty {
+                            TraceMarkdownPreview(source: result)
+                        } else {
+                            Text("Результат пока не записан").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(TraceSpacing.section)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            ContentUnavailableView("Выберите запись", systemImage: "doc.text")
+        }
+    }
+
+    private func symbol(_ entry: TraceEntry) -> String {
+        entry.kind == "goal" ? "target" : "lock.doc"
+    }
+
+    private func choose(_ entry: TraceEntry) {
+        model.select(entry)
+        detailPresented = true
+    }
+
+    private func requestSearchFocus() { focusSearchOnAppear = true }
+
+    private func showSearch() {
+        detailPresented = false
+        requestSearchFocus()
     }
 
     private func reload() async {
@@ -178,12 +276,14 @@ private struct PersonalNotesView: View {
         editingEntry = nil
         creationKind = kind
         draft = PersonalDraft()
+        originalDraft = draft
         editing = true
     }
 
     private func edit(_ entry: TraceEntry) {
         editingEntry = entry
         draft = PersonalDraft(entry: entry)
+        originalDraft = draft
         editing = true
     }
 
@@ -202,7 +302,13 @@ private struct PersonalNotesView: View {
             }
             HStack {
                 Spacer()
-                Button("Отмена") { if !saving { editing = false } }
+                Button("Отмена") {
+                    if draft.body == originalDraft.body && draft.goalResult == originalDraft.goalResult {
+                        editing = false
+                    } else {
+                        confirmDiscard = true
+                    }
+                }
                     .keyboardShortcut(.cancelAction)
                     .disabled(saving)
                 Button("Сохранить") {
@@ -222,11 +328,16 @@ private struct PersonalNotesView: View {
                     }
                 }
                 .traceAction(primary: true)
+                .keyboardShortcut(.defaultAction)
                 .disabled(saving || model.busy || TraceMarkdown.canonicalSource(draft.body).isEmpty)
             }
         }
         .padding(18)
         .frame(minWidth: 420)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || draft.body != originalDraft.body || draft.goalResult != originalDraft.goalResult)
+        .confirmationDialog("Удалить черновик?", isPresented: $confirmDiscard) {
+            Button("Удалить черновик", role: .destructive) { editing = false }
+            Button("Продолжить", role: .cancel) {}
+        }
     }
 }

@@ -47,7 +47,8 @@ final class MeetingModel {
         await execute {
             let page = try await self.client.people(.init(includeArchived: true, cursor: append ? self.peopleCursor : nil))
             return {
-                if !append { self.people = [] }
+                let pageIDs = Set(page.items.map(\.id))
+                self.people.removeAll { pageIDs.contains($0.id) || (!append && $0.id != self.person) }
                 self.people.append(contentsOf: page.items)
                 self.peopleCursor = page.nextCursor
             }
@@ -57,9 +58,7 @@ final class MeetingModel {
     func select(_ id: UUID?) async {
         guard active else { return }
         if busy || id == person { return }
-        person = id
-        groups = [:]
-        cursor = nil
+        changePerson(to: id)
         await load()
     }
 
@@ -125,27 +124,40 @@ final class MeetingModel {
         }
     }
 
-    func canCreate(_ draft: MeetingDraft) -> Bool {
+    func canCreate(_ draft: MeetingDraft, invitedPerson: TracePerson? = nil) -> Bool {
         guard active, !busy, draft.canSave else { return false }
+        if let invitedPerson {
+            return !isPrivate && !draft.isProjectMeeting && draft.projectId == nil && invitedPerson.archivedAt == nil
+        }
         if draft.isProjectMeeting {
             return !isPrivate && projects.contains { $0.id == draft.projectId }
         }
         return person != nil && draft.projectId == nil
     }
 
-    func create(_ draft: MeetingDraft) async -> Bool {
-        guard canCreate(draft), let epoch = begin() else { return false }
-        let participant = draft.isProjectMeeting ? nil : person
+    func create(_ draft: MeetingDraft, invitedPerson: TracePerson? = nil) async -> Bool {
+        guard canCreate(draft, invitedPerson: invitedPerson), let epoch = begin() else { return false }
+        let participant = draft.isProjectMeeting ? nil : invitedPerson?.id ?? person
         formError = nil
         do {
             let meeting = try await client.createMeeting(person: participant, draft: draft, isPrivate: isPrivate)
+            try Task.checkCancellation()
             guard current(epoch) else { return false }
             guard meeting.meetingId == draft.id && meeting.actionIds == draft.actions.map(\.id) else {
                 throw CoreClientError.protocolViolation
             }
+            if let invitedPerson {
+                if !people.contains(where: { $0.id == invitedPerson.id }) {
+                    people.append(invitedPerson)
+                }
+                changePerson(to: invitedPerson.id)
+            }
             busy = false
             await load()
             return current(epoch)
+        } catch is CancellationError {
+            if current(epoch) { busy = false }
+            return false
         } catch {
             if current(epoch) {
                 busy = false
@@ -153,6 +165,13 @@ final class MeetingModel {
             }
             return false
         }
+    }
+
+    private func changePerson(to id: UUID?) {
+        guard id != person else { return }
+        person = id
+        groups = [:]
+        cursor = nil
     }
 
     private func begin() -> Int? {

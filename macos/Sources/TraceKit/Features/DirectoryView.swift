@@ -4,6 +4,7 @@ struct DirectoryView: View {
     @Bindable var model: DirectoryModel
     var openEntry: (EntryDestination) -> Void
     var openPerson: (UUID) -> Void
+    var startPersonMeeting: ((TracePerson) -> Void)? = nil
     var startProjectMeeting: ((TraceProject) -> Void)? = nil
     @State private var draft = DirectoryDraft()
     @State private var draftID = UUID()
@@ -16,6 +17,10 @@ struct DirectoryView: View {
     @State private var showEditor = false
     @State private var confirmArchive = false
     @State private var query = ""
+    @State private var detailPresented = false
+    @State private var wide = false
+    @FocusState private var searchFocused: Bool
+    @State private var focusSearchOnAppear = false
 
     private var visibleItems: [DirectoryItem] {
         model.items.filter { item in
@@ -29,24 +34,36 @@ struct DirectoryView: View {
     }
 
     var body: some View {
-        TraceRecordSplit {
+        TraceRecordSplit(detailPresented: $detailPresented, hasDetail: model.selected != nil,
+                         accessibilityPrefix: "directory", onBack: requestSearchFocus, find: showSearch,
+                         onWidthClassChange: { wide = $0 }) {
             VStack(spacing: 0) {
+                TraceListSearch(query: $query, label: model.kind == .people ? "Найти человека" : "Найти проект",
+                                identifier: "directory-search", focus: $searchFocused, submit: {
+                    if let first = visibleItems.first { choose(first.id) }
+                })
+                    .padding([.horizontal, .top], TraceSpacing.related)
+                    .smokeRenderedLabel("directory-search")
+                    .task(id: focusSearchOnAppear) {
+                        guard focusSearchOnAppear else { return }
+                        searchFocused = true
+                        focusSearchOnAppear = false
+                    }
                 TraceChoiceRow {
                     Button(model.kind == .people ? "Добавить человека" : "Добавить проект", systemImage: "plus") {
                         edit(nil)
                     }
-                    .traceAction(primary: true)
+                    .traceAction()
                     .disabled(model.busy)
                     .smokeRenderedLabel("directory-add")
-                    Toggle("Показать архив", isOn: $model.showArchived)
+                    Toggle("С архивом", isOn: $model.showArchived)
                         .toggleStyle(.checkbox)
+                        .accessibilityLabel("Показать архив")
+                        .help("Показать архивные карточки")
                         .disabled(model.busy)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(TraceSpacing.related)
-                TraceListSearch(query: $query, label: model.kind == .people ? "Найти человека" : "Найти проект",
-                                identifier: "directory-search")
-                    .padding([.horizontal, .bottom], TraceSpacing.related)
                 Divider()
                 if let error = model.error {
                     VStack(alignment: .leading, spacing: 6) {
@@ -70,10 +87,10 @@ struct DirectoryView: View {
                     }
                 } else {
                     List(selection: Binding(get: {
-                        visibleItems.contains(where: { $0.id == model.selected?.id }) ? model.selected?.id : nil
+                        (wide || detailPresented) && visibleItems.contains(where: { $0.id == model.selected?.id })
+                            ? model.selected?.id : nil
                     }, set: { id in
-                        if id == nil && LocalListFilter.active(query) { return }
-                        Task { await model.choose(id) }
+                        if let id { choose(id) }
                     })) {
                         ForEach(visibleItems) { item in
                             HStack(alignment: .center, spacing: TraceSpacing.related) {
@@ -81,7 +98,7 @@ struct DirectoryView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.title).font(.body.weight(.medium)).lineLimit(2)
                                     if case .person(let person) = item, !person.role.isEmpty {
-                                        Text(person.role).font(.caption).foregroundStyle(.secondary)
+                                        Text(person.role).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     } else if case .project(let project) = item {
                                         Text(ProjectState(rawValue: project.state)?.title ?? project.state)
                                             .font(.caption).foregroundStyle(.secondary)
@@ -95,6 +112,8 @@ struct DirectoryView: View {
                             .smokeRenderedLabel("directory-row:" + item.title)
                         }
                     }
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
                 }
                 if model.cursor != nil {
                     Button("Показать ещё") { Task { await model.loadMore() } }
@@ -107,6 +126,12 @@ struct DirectoryView: View {
             card
         }
         .traceSectionBackground(model.kind == .people ? .purple : .teal)
+        .onChange(of: model.selected?.id, initial: true) { _, id in
+            detailPresented = id != nil
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if focused { detailPresented = false }
+        }
         .task { await model.refresh() }
         .onChange(of: model.showArchived) { _, _ in Task { await model.refresh() } }
         .sheet(isPresented: $showEditor) {
@@ -123,68 +148,84 @@ struct DirectoryView: View {
         if let item = model.selected {
             ScrollView {
                 VStack(alignment: .leading, spacing: TraceSpacing.related) {
-                    VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-                        HStack(alignment: .top, spacing: TraceSpacing.related) {
-                            DirectoryGlyph(item: item, size: 46)
+                    HStack(alignment: .top, spacing: TraceSpacing.related) {
+                        DirectoryGlyph(item: item, size: 40)
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(item.title)
                                 .font(.title2.weight(.semibold))
                                 .accessibilityAddTraits(.isHeader)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .smokeRenderedLabel(item.title)
-                        }
-                        switch item {
-                        case .person(let person):
-                            if !person.role.isEmpty { Text(person.role).foregroundStyle(.secondary) }
-                        case .project(let project):
-                            Text(ProjectState(rawValue: project.state)?.title ?? project.state)
-                                .foregroundStyle(.secondary)
-                            if let date = project.targetDate { Text("Срок: " + date).foregroundStyle(.secondary) }
-                            if let jira = project.jiraKey { Text(jira).textSelection(.enabled) }
-                        }
-                        TraceChoiceRow {
-                            Button("Изменить", systemImage: "square.and.pencil") { edit(item) }
-                                .traceAction()
-                                .help("Изменить карточку")
-                                .accessibilityLabel("Изменить карточку")
-                                .disabled(model.busy)
-                            if item.archived {
-                                Label("В архиве", systemImage: "archivebox").font(.caption)
-                            } else {
-                                Menu("Действия", systemImage: "ellipsis.circle") {
-                                    Button("Переместить в архив", systemImage: "archivebox") { confirmArchive = true }
-                                }
-                                .disabled(model.busy)
+                            switch item {
+                            case .person(let person):
+                                if !person.role.isEmpty { Text(person.role).foregroundStyle(.secondary) }
+                            case .project(let project):
+                                Text(ProjectState(rawValue: project.state)?.title ?? project.state)
+                                    .foregroundStyle(.secondary)
+                                if let date = project.targetDate { LabeledContent("Срок", value: date) }
+                                if let jira = project.jiraKey { Text(jira).textSelection(.enabled) }
                             }
+                            if item.archived {
+                                Label("В архиве", systemImage: "archivebox")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    TraceChoiceRow {
+                        Button("Изменить", systemImage: "square.and.pencil") { edit(item) }
+                            .traceAction()
+                            .help("Изменить карточку")
+                            .accessibilityLabel("Изменить карточку")
+                            .smokeRenderedLabel("directory-edit")
+                        if case .person(let person) = item, let startPersonMeeting, person.archivedAt == nil {
+                            Button("Встреча 1:1…", systemImage: "person.2") { startPersonMeeting(person) }
+                                .traceAction()
+                                .help("Общая встреча 1:1")
+                                .smokeRenderedLabel("directory-person-meeting")
                         }
                         if case .project(let project) = item, let startProjectMeeting,
                            project.archivedAt == nil, project.state == ProjectState.active.rawValue {
                             Button("Встреча по проекту…", systemImage: "person.3") { startProjectMeeting(project) }
-                                .traceAction(primary: true)
-                                .disabled(model.busy)
+                                .traceAction()
+                                .smokeRenderedLabel("directory-project-meeting")
+                        }
+                        if !item.archived {
+                            Menu("Действия", systemImage: "ellipsis.circle") {
+                                Button("Переместить в архив", systemImage: "archivebox") { confirmArchive = true }
+                            }
                         }
                     }
-                    .tracePanel()
-                    Picker("Связи", selection: Binding(get: { model.tab }, set: { tab in
-                        Task { await model.changeTab(tab) }
-                    })) {
-                        ForEach(model.tabs) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
                     .disabled(model.busy)
+                    Divider()
+                    ViewThatFits(in: .horizontal) {
+                        relatedPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                        relatedPicker.pickerStyle(.menu)
+                    }
                     related
-                        .tracePanel()
                     if model.relatedCursor != nil || model.memberCursor != nil {
                         Button("Показать ещё") { Task { await model.loadMoreRelated() } }
                             .disabled(model.busy)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: 640, alignment: .leading)
                 .padding(TraceSpacing.section)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
             ContentUnavailableView("Выберите карточку", systemImage: "rectangle.stack")
         }
+    }
+
+    private var relatedPicker: some View {
+        Picker("Связи", selection: Binding(get: { model.tab }, set: { tab in
+            Task { await model.changeTab(tab) }
+        })) {
+            ForEach(model.tabs) { Text($0.title).tag($0) }
+        }
+        .labelsHidden()
+        .disabled(model.busy)
     }
 
     @ViewBuilder private var related: some View {
@@ -203,6 +244,8 @@ struct DirectoryView: View {
                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -219,14 +262,16 @@ struct DirectoryView: View {
                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         } else if model.busy {
             ProgressView().controlSize(.small)
         } else {
-            Text(model.tab == .members ? "Нет связанных людей" : "Нет связанных записей")
-                .foregroundStyle(.secondary)
+            Text("Пока ничего нет")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -287,6 +332,7 @@ struct DirectoryView: View {
                 Spacer()
                 Button(model.linkedNotePending ? "Закрыть без повтора" : "Отмена", action: cancelEditing)
                     .keyboardShortcut(.cancelAction)
+                    .smokeRenderedLabel("directory-cancel")
                     .disabled(saving)
                 Button(model.linkedNotePending ? "Повторить заметку" : "Сохранить") {
                     guard !saving else { return }
@@ -325,6 +371,19 @@ struct DirectoryView: View {
     private func cancelEditing() {
         if model.linkedNotePending || draft != originalDraft || !note.isEmpty { confirmDiscard = true }
         else { showEditor = false }
+    }
+
+    private func choose(_ id: UUID) {
+        guard !model.busy else { return }
+        detailPresented = true
+        if id != model.selected?.id { Task { await model.choose(id) } }
+    }
+
+    private func requestSearchFocus() { focusSearchOnAppear = true }
+
+    private func showSearch() {
+        detailPresented = false
+        requestSearchFocus()
     }
 
     private func edit(_ item: DirectoryItem?) {

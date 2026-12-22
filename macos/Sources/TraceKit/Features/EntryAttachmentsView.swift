@@ -17,24 +17,27 @@ struct EntryAttachmentsView: View {
                     addButton.labelStyle(.iconOnly)
                 }
             }
-            if resources.attachments.isEmpty && !resources.busy && resources.error == nil {
-                Text("Вложений пока нет").foregroundStyle(.secondary)
-            }
             ForEach(resources.attachments) { file in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(file.filename).lineLimit(2).smokeRenderedLabel(file.filename)
+                        Text(file.filename)
+                            .lineLimit(2)
+                            .help(file.filename)
+                            .smokeRenderedLabel(file.filename)
                         Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    .layoutPriority(1)
                     Spacer()
                     Button("Сохранить файл…", systemImage: "arrow.down.to.line") { selectDestination(file) }
                         .labelStyle(.iconOnly)
+                        .help("Сохранить файл…")
                     Button("Удалить вложение", systemImage: "trash") {
                         removal = file
                         confirmRemove = true
                     }
                     .labelStyle(.iconOnly)
+                    .help("Удалить вложение")
                 }
                 .disabled(resources.busy)
             }

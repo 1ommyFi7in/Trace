@@ -12,6 +12,11 @@ struct InboxView: View {
     @State private var query = ""
     @State private var pendingDestination: Destination?
     @State private var confirmDiscard = false
+    @State private var detailPresented = false
+    @State private var wide = false
+    @State private var focusSearchOnAppear = false
+    @State private var focusEditor = false
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,19 +45,29 @@ struct InboxView: View {
             .padding(TraceSpacing.related)
             .background(TraceTheme.paper)
             Divider()
-            TraceRecordSplit {
+            TraceRecordSplit(detailPresented: $detailPresented, hasDetail: inbox.selected != nil,
+                             accessibilityPrefix: "inbox", onBack: requestSearchFocus,
+                             find: showSearch, onCompactOpen: { focusEditor = true },
+                             onWidthClassChange: { wide = $0 }) {
                 entryList
             } detail: {
                 details
             }
         }
         .traceSectionBackground(.blue)
+        .onChange(of: inbox.selected?.id, initial: true) { _, id in
+            detailPresented = id != nil
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if focused { detailPresented = false }
+        }
         .confirmationDialog("Уйти без сохранения изменений?", isPresented: $confirmDiscard) {
             Button("Отбросить изменения", role: .destructive) {
                 if let pendingDestination { follow(pendingDestination) }
                 pendingDestination = nil
             }
             Button("Остаться", role: .cancel) { pendingDestination = nil }
+                .smokeRenderedLabel("inbox-stay")
         }
         .task { await inbox.refresh() }
     }
@@ -69,18 +84,33 @@ struct InboxView: View {
 
     private var listSelection: Binding<UUID?> {
         Binding(get: {
-            visibleEntries.contains(where: { $0.id == inbox.selection }) ? inbox.selection : nil
+            (wide || detailPresented) && visibleEntries.contains(where: { $0.id == inbox.selection }) ? inbox.selection : nil
         }, set: { value in
-            if value == nil && LocalListFilter.active(query) { return }
-            navigate(.entry(value))
+            if let value { navigate(.entry(value)) }
         })
     }
 
     private var entryList: some View {
         VStack(spacing: 0) {
-            TraceListSearch(query: $query, label: "Найти запись", identifier: "inbox-search")
+            TraceListSearch(query: $query, label: "Найти запись", identifier: "inbox-search",
+                            focus: $searchFocused, submit: openSearchResult)
                 .padding(TraceSpacing.related)
+                .smokeRenderedLabel("inbox-search")
+                .task(id: focusSearchOnAppear) {
+                    guard focusSearchOnAppear else { return }
+                    searchFocused = true
+                    focusSearchOnAppear = false
+                }
             Divider()
+            if let selected = inbox.selected, !wide, !detailPresented, !visibleEntries.contains(where: { $0.id == selected.id }) {
+                Button(inbox.hasChanges ? "Продолжить редактирование" : "Открыть выбранную запись",
+                       systemImage: "arrow.right", action: { navigate(.entry(selected.id)) })
+                    .traceAction()
+                    .accessibilityIdentifier("inbox-resume")
+                    .smokeRenderedLabel("inbox-resume")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(TraceSpacing.related)
+            }
             if let error = inbox.error {
                 VStack(alignment: .leading, spacing: TraceSpacing.inline) {
                     TraceNotice(message: error)
@@ -89,128 +119,125 @@ struct InboxView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(TraceSpacing.related)
             }
-            if visibleEntries.isEmpty && inbox.error == nil {
-                if inbox.busy {
-                    ProgressView("Загружаем записи…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if LocalListFilter.active(query) {
-                    ContentUnavailableView {
-                        Label("Ничего не найдено", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("Измените запрос или загрузите ещё записи.")
-                    } actions: {
-                        Button("Очистить поиск") { query = "" }
-                    }
-                } else if inbox.items.isEmpty {
-                    ContentUnavailableView {
-                        Label(inbox.status == .open ? "Нет входящих" : "Нет завершённых записей", systemImage: "tray")
-                    } description: {
-                        if inbox.status == .open { Text("Начните с короткой записи.") }
-                    }
-                }
-            } else if !visibleEntries.isEmpty {
-                List(selection: listSelection) {
-                    ForEach(visibleEntries) { entry in
-                        HStack(alignment: .top, spacing: TraceSpacing.inline) {
-                            TraceGlyph(symbol: entry.presentation.symbol, tint: entry.presentation.tint)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(TraceMarkdown.summary(entry.body)).font(.body.weight(.medium)).lineLimit(2)
-                                HStack(spacing: 5) {
-                                    Text(entry.presentation.title)
-                                    if let date = entry.creationDate {
-                                        Text(date, format: .dateTime.day().month(.abbreviated))
-                                    }
-                                }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .tag(entry.id)
-                        .smokeRenderedLabel("inbox-row:" + entry.body)
-                    }
-                }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-            }
+            listContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             if inbox.nextCursor != nil {
                 Button("Загрузить ещё записи") { Task { await inbox.loadMore() } }
                     .disabled(inbox.busy)
                     .padding(TraceSpacing.related)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(TraceTheme.paper)
+    }
+
+    @ViewBuilder private var listContent: some View {
+        if !visibleEntries.isEmpty {
+            List(selection: listSelection) {
+                ForEach(visibleEntries) { entry in
+                    HStack(alignment: .top, spacing: TraceSpacing.inline) {
+                        TraceGlyph(symbol: entry.presentation.symbol, tint: entry.presentation.tint)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(TraceMarkdown.summary(entry.body)).font(.body.weight(.medium)).lineLimit(2)
+                            HStack(spacing: 5) {
+                                Text(entry.presentation.title)
+                                if let date = entry.creationDate {
+                                    Text(date, format: .dateTime.day().month(.abbreviated))
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .tag(entry.id)
+                    .smokeRenderedLabel("inbox-row:" + entry.body)
+                }
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+        } else if inbox.error == nil {
+            if inbox.busy {
+                ProgressView("Загружаем записи…")
+            } else if LocalListFilter.active(query) {
+                ContentUnavailableView {
+                    Label("Ничего не найдено", systemImage: "magnifyingglass")
+                } description: {
+                    if inbox.nextCursor != nil { Text("Попробуйте другой запрос или загрузите ещё записи.") }
+                } actions: {
+                    Button("Очистить поиск") {
+                        query = ""
+                        searchFocused = true
+                    }
+                    .accessibilityIdentifier("inbox-search-clear")
+                    .smokeRenderedLabel("inbox-search-clear")
+                }
+                .smokeRenderedLabel("inbox-search-empty")
+            } else {
+                ContentUnavailableView(inbox.status == .open ? "Нет входящих" : "Нет завершённых записей",
+                                       systemImage: "tray")
+            }
+        } else {
+            Spacer(minLength: 0)
+        }
     }
 
     @ViewBuilder private var details: some View {
         if let entry = inbox.selected {
-            ScrollView {
-            VStack(alignment: .leading, spacing: TraceSpacing.related) {
-                HStack {
-                    TraceSectionHeading("Запись", symbol: entry.presentation.symbol, tint: entry.presentation.tint)
-                    Spacer()
-                    if entry.doneAt != nil {
-                        Label("Завершена", systemImage: "checkmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                entryContext(entry)
-                TraceMarkdownEditor(text: $inbox.editor.body, label: "Текст записи",
-                                    minHeight: 106, accessibilityID: "inbox-entry-text")
-                    .id(entry.id)
-                    .disabled(inbox.busy)
-                EntryLinksEditor(inbox: inbox, entry: entry)
-                    .tracePanel()
-                if let latest = inbox.conflictingVersion {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Версия из хранилища").font(.headline)
-                        ScrollView {
-                            Text(TraceMarkdown.summary(latest.body))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                        TraceChoiceRow(spacing: TraceSpacing.related) {
+                            TraceSectionHeading(entry.presentation.title, symbol: entry.presentation.symbol,
+                                                tint: entry.presentation.tint)
+                            if entry.doneAt != nil {
+                                Label("Завершена", systemImage: "checkmark.circle")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        .frame(maxHeight: 95)
-                        TraceChoiceRow {
-                            Button("Оставить мой текст") { inbox.chooseConflictVersion(keepDraft: true) }
-                            Button("Взять версию из базы") { inbox.chooseConflictVersion(keepDraft: false) }
-                        }
-                    }
-                }
-                if let error = inbox.editError {
-                    TraceNotice(message: error)
-                    if inbox.conflictingVersion == nil {
-                        Button("Показать версию из базы") { Task { await inbox.reloadSelected() } }
+                        entryContext(entry)
+                        TraceMarkdownEditor(text: $inbox.editor.body, label: "Текст записи",
+                                            minHeight: 150, focus: $focusEditor, accessibilityID: "inbox-entry-text",
+                                            focusChanged: { focused in
+                                                if focused { detailPresented = true }
+                                            }, onEscape: wide ? nil : showSearch)
+                            .id(entry.id)
                             .disabled(inbox.busy)
+                        if let latest = inbox.conflictingVersion {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Версия из хранилища").font(.headline)
+                                ScrollView {
+                                    Text(TraceMarkdown.summary(latest.body))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .frame(maxHeight: 95)
+                                TraceChoiceRow {
+                                    Button("Оставить мой текст") { inbox.chooseConflictVersion(keepDraft: true) }
+                                    Button("Взять версию из базы") { inbox.chooseConflictVersion(keepDraft: false) }
+                                }
+                            }
+                        }
+                        if let error = inbox.editError {
+                            TraceNotice(message: error)
+                            if inbox.conflictingVersion == nil {
+                                Button("Показать версию из базы") { Task { await inbox.reloadSelected() } }
+                                    .disabled(inbox.busy)
+                            }
+                        }
+                        EntryLinksEditor(inbox: inbox, entry: entry)
+                            .tracePanel()
+                        EntryAttachmentsView(resources: inbox.resources, entry: entry)
+                            .tracePanel()
                     }
+                    .tracePage()
                 }
-                TraceChoiceRow {
-                    Button(entry.doneAt == nil ? "Завершить" : "Открыть снова") {
-                        Task { await inbox.toggleCompleted() }
-                    }
-                    .traceAction()
-                    .disabled(inbox.busy || inbox.resources.busy || inbox.hasChanges)
-                    Button("Сохранить") { Task { await inbox.saveEdit() } }
-                        .traceAction(primary: true)
-                        .controlSize(.large)
-                        .accessibilityIdentifier("inbox-entry-save")
-                        .smokeRenderedLabel("Сохранить")
-                        .disabled(inbox.busy || inbox.resources.busy || inbox.conflictingVersion != nil || !inbox.hasChanges || !inbox.editor.isValid)
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                if let notice = saveStatus {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("inbox-save-status")
-                        .smokeRenderedLabel(notice)
-                }
-                EntryAttachmentsView(resources: inbox.resources, entry: entry)
-                    .tracePanel()
-            }
-            .padding(TraceSpacing.section)
+                Divider()
+                editorActions(entry)
+                    .background(TraceTheme.paper)
             }
         } else {
             ContentUnavailableView("Выберите запись", systemImage: "doc.text",
@@ -218,18 +245,48 @@ struct InboxView: View {
         }
     }
 
-    @ViewBuilder private func entryContext(_ entry: TraceEntry) -> some View {
+    private func editorActions(_ entry: TraceEntry) -> some View {
         TraceChoiceRow {
-            Label(entry.presentation.title, systemImage: entry.presentation.symbol)
-                .foregroundStyle(entry.presentation.tint)
-            if let due = focusDate(entry.dueAt) {
-                Label("Срок: \(due.formatted(.dateTime.day().month().hour().minute()))", systemImage: "calendar")
+            if let notice = saveStatus {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("inbox-save-status")
+                    .smokeRenderedLabel(notice)
             }
-            if let follow = focusDate(entry.followUpAt) {
-                Label("Напомнить: \(follow.formatted(.dateTime.day().month().hour().minute()))", systemImage: "bell")
+            HStack {
+                Button(entry.doneAt == nil ? "Завершить" : "Открыть снова") {
+                    Task { await inbox.toggleCompleted() }
+                }
+                .traceAction()
+                .disabled(inbox.busy || inbox.resources.busy || inbox.hasChanges)
+                Button("Сохранить") { Task { await inbox.saveEdit() } }
+                    .traceAction(primary: true)
+                    .accessibilityIdentifier("inbox-entry-save")
+                    .smokeRenderedLabel("Сохранить")
+                    .disabled(inbox.busy || inbox.resources.busy || inbox.conflictingVersion != nil || !inbox.hasChanges || !inbox.editor.isValid)
             }
         }
-        .font(.callout)
+        .frame(maxWidth: TraceSpacing.readingWidth, alignment: .trailing)
+        .padding(.horizontal, TraceSpacing.page)
+        .padding(.vertical, TraceSpacing.related)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func entryContext(_ entry: TraceEntry) -> some View {
+        let due = focusDate(entry.dueAt)
+        let follow = focusDate(entry.followUpAt)
+        if due != nil || follow != nil {
+            TraceChoiceRow {
+                if let due {
+                    Label("Срок: \(due.formatted(.dateTime.day().month().hour().minute()))", systemImage: "calendar")
+                }
+                if let follow {
+                    Label("Напомнить: \(follow.formatted(.dateTime.day().month().hour().minute()))", systemImage: "bell")
+                }
+            }
+            .font(.callout)
+        }
     }
 
     private var saveStatus: String? {
@@ -241,7 +298,9 @@ struct InboxView: View {
 
     private func navigate(_ destination: Destination) {
         switch destination {
-        case .entry(let id) where id == inbox.selection: return
+        case .entry(let id) where id == inbox.selection:
+            detailPresented = id != nil
+            return
         case .filter(let status, let scope) where status == inbox.status && scope == inbox.privateScope: return
         default: break
         }
@@ -258,10 +317,27 @@ struct InboxView: View {
         case .entry(let id):
             inbox.selection = id
             inbox.choose(id)
+            detailPresented = inbox.selected != nil
         case .filter(let status, let scope):
             inbox.status = status
             inbox.privateScope = scope
             Task { await inbox.changeFilter() }
+        }
+    }
+
+    private func requestSearchFocus() {
+        focusEditor = false
+        focusSearchOnAppear = true
+    }
+
+    private func showSearch() {
+        detailPresented = false
+        requestSearchFocus()
+    }
+
+    private func openSearchResult() {
+        if let entry = visibleEntries.first {
+            navigate(.entry(entry.id))
         }
     }
 }

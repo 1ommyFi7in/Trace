@@ -176,24 +176,148 @@ public extension EnvironmentValues {
 #endif
 
 struct TraceRecordSplit<Records: View, Detail: View>: View {
+    @Binding var detailPresented: Bool
+    let hasDetail: Bool
+    let accessibilityPrefix: String
+    var onBack: () -> Void = {}
+    var find: (() -> Void)? = nil
+    var onCompactOpen: (() -> Void)? = nil
+    var onWidthClassChange: ((Bool) -> Void)? = nil
     @ViewBuilder let records: () -> Records
     @ViewBuilder let detail: () -> Detail
+    @FocusState private var backFocused: Bool
+    @State private var preferredListWidth: CGFloat?
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let limit = size.width * 0.44
-            HSplitView {
-                records()
-                    .frame(minWidth: min(155, limit), idealWidth: size.width * 0.38, maxWidth: limit)
-                    .frame(height: size.height)
-                detail()
-                    .frame(minWidth: min(220, size.width * 0.54), maxWidth: .infinity)
-                    .frame(height: size.height)
+            let wide = size.width >= 720
+            let showDetail = detailPresented && hasDetail
+            let listWidths = 230...max(230, min(size.width - 419, size.width * 0.44))
+            let listWidth = min(max(preferredListWidth ?? min(size.width * 0.34, 315),
+                                    listWidths.lowerBound), listWidths.upperBound)
+            HStack(spacing: 0) {
+                if wide || !showDetail {
+                    records()
+                        .frame(width: wide ? listWidth : size.width)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                }
+                if wide {
+                    TraceRecordDivider(width: listWidth, bounds: listWidths) { preferredListWidth = $0 }
+                }
+                if wide || showDetail {
+                    VStack(spacing: 0) {
+                        if !wide {
+                            compactHeader
+                            Divider()
+                        }
+                        detail()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .onAppear {
+                        if !wide {
+                            if let onCompactOpen { onCompactOpen() }
+                            else { backFocused = true }
+                        }
+                    }
+                    .onKeyPress(.escape) {
+                        guard !wide else { return .ignored }
+                        goBack()
+                        return .handled
+                    }
+                }
             }
             .frame(width: size.width, height: size.height)
+            .onChange(of: wide, initial: true) { _, wide in onWidthClassChange?(wide) }
         }
     }
+
+    private var compactHeader: some View {
+        HStack {
+            Button("К списку", systemImage: "chevron.left", action: goBack)
+                .focusable()
+                .focused($backFocused)
+                .help("Вернуться к списку (Esc)")
+                .accessibilityIdentifier(accessibilityPrefix + "-back")
+                .smokeRenderedLabel(accessibilityPrefix + "-back")
+            Spacer()
+            if let find {
+                Button("Поиск по списку", systemImage: "magnifyingglass", action: find)
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("f", modifiers: .command)
+                    .help("Поиск по списку (⌘F)")
+            }
+        }
+        .padding(TraceSpacing.related)
+        .background(TraceTheme.paper)
+    }
+
+    private func goBack() {
+        detailPresented = false
+        onBack()
+    }
+}
+
+private struct TraceRecordDivider: View {
+    let width: CGFloat
+    let bounds: ClosedRange<CGFloat>
+    let adjust: (CGFloat) -> Void
+
+    @State private var dragOrigin: CGFloat?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Rectangle()
+            .fill(focused ? Color.accentColor : Color(nsColor: .separatorColor))
+            .frame(width: focused ? 2 : 1)
+            .frame(width: 9)
+            .background(TraceResizeCursor())
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    let origin = dragOrigin ?? width
+                    dragOrigin = origin
+                    update(origin + value.translation.width)
+                }
+                .onEnded { _ in dragOrigin = nil })
+            .focusable()
+            .focused($focused)
+            .onKeyPress(.leftArrow) {
+                update(width - 20)
+                return .handled
+            }
+            .onKeyPress(.rightArrow) {
+                update(width + 20)
+                return .handled
+            }
+            .accessibilityLabel("Ширина списка")
+            .accessibilityValue(Text(width, format: .number.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: update(width + 20)
+                case .decrement: update(width - 20)
+                @unknown default: break
+                }
+            }
+            .help("Перетащите разделитель или измените ширину стрелками")
+    }
+
+    private func update(_ value: CGFloat) {
+        adjust(min(max(value, bounds.lowerBound), bounds.upperBound))
+    }
+}
+
+private struct TraceResizeCursor: NSViewRepresentable {
+    final class CursorView: NSView {
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ nsView: CursorView, context: Context) {}
 }
 
 enum TraceTheme {

@@ -3,7 +3,7 @@ import SwiftUI
 public struct WorkspaceView: View {
     @Bindable var model: WorkspaceModel
     @State private var pendingEntry: EntryDestination?
-    @State private var projectToMeet: TraceProject?
+    @State private var meetingDestination: MeetingDestination?
     @State private var confirmLinkedNavigation = false
     @State private var returnToOverview = false
     @State private var pendingOverviewEntry = false
@@ -29,16 +29,16 @@ public struct WorkspaceView: View {
                           openInbox: { model.section = .inbox })
                     .navigationTitle("Фокус")
             } else if model.section == .people {
-                DirectoryView(model: model.people, openEntry: { openLinkedEntry($0) }, openPerson: openPerson)
+                DirectoryView(model: model.people, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
+                              startPersonMeeting: { startMeeting(.person($0)) })
                     .navigationTitle("Люди")
             } else if model.section == .projects {
-                DirectoryView(model: model.projects, openEntry: { openLinkedEntry($0) }, openPerson: openPerson) { project in
-                    projectToMeet = project
-                    model.section = .meetings
-                }
+                DirectoryView(model: model.projects, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
+                              startProjectMeeting: { startMeeting(.project($0)) })
                     .navigationTitle("Проекты")
             } else if model.section == .meetings {
-                MeetingView(model: model.meetings, projectToMeet: $projectToMeet, openPeople: { model.section = .people }) { openLinkedEntry(EntryDestination($0)) }
+                MeetingView(model: model.meetings, destination: $meetingDestination,
+                            openPeople: { model.section = .people }) { openLinkedEntry(EntryDestination($0)) }
                     .navigationTitle("Встречи")
             } else if model.section == .quarter {
                 QuarterView(model: model.quarter)
@@ -135,6 +135,11 @@ public struct WorkspaceView: View {
 
     private func openPerson(_ id: UUID) {
         Task { await model.openLinkedPerson(id) }
+    }
+
+    private func startMeeting(_ destination: MeetingDestination) {
+        meetingDestination = destination
+        model.section = .meetings
     }
 
     private func openProject(_ id: UUID) {

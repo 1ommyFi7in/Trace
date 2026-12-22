@@ -9,6 +9,8 @@ struct TraceMarkdownEditor: View {
     var focus: Binding<Bool>? = nil
     var accessibilityID: String? = nil
     var placeholder: String? = nil
+    var focusChanged: ((Bool) -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
 
     @State private var editor = EditorReference()
     @State private var preview = false
@@ -21,7 +23,8 @@ struct TraceMarkdownEditor: View {
             toolbar
             ZStack(alignment: .topLeading) {
                 TraceMarkdownSource(text: $text, label: label, identifier: identifier,
-                                    editor: editor, focus: focus, isFocused: $isFocused, preview: preview)
+                                    editor: editor, focus: focus, isFocused: $isFocused, preview: preview,
+                                    onEscape: onEscape)
                     .opacity(preview ? 0 : 1)
                     .accessibilityHidden(preview)
                 if preview {
@@ -45,6 +48,7 @@ struct TraceMarkdownEditor: View {
         }
         .padding(4)
         .traceEditor(focused: isFocused && !preview)
+        .onChange(of: isFocused) { _, focused in focusChanged?(focused) }
     }
 
     private var toolbar: some View {
@@ -118,6 +122,7 @@ struct TraceMarkdownEditor: View {
 
 final class TraceMarkdownTextView: NSTextView {
     var requestInitialFocus = false
+    var onEscape: (() -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -142,6 +147,15 @@ final class TraceMarkdownTextView: NSTextView {
             }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.keyCode == 53, modifiers.isEmpty, !hasMarkedText(), let onEscape {
+            onEscape()
+        } else {
+            super.keyDown(with: event)
+        }
     }
 
     static func formattingShortcut(for event: NSEvent) -> TraceMarkdownCommand? {
@@ -191,6 +205,7 @@ private struct TraceMarkdownSource: NSViewRepresentable {
     var focus: Binding<Bool>?
     @Binding var isFocused: Bool
     let preview: Bool
+    var onEscape: (() -> Void)?
     @Environment(\.isEnabled) private var enabled
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -233,6 +248,7 @@ private struct TraceMarkdownSource: NSViewRepresentable {
         view.setAccessibilityLabel(label)
         view.setAccessibilityIdentifier(identifier)
         view.setAccessibilityHidden(preview)
+        view.onEscape = onEscape
         view.isEditable = enabled && !preview
         view.isSelectable = !preview
         view.replaceSource(text)
@@ -275,7 +291,7 @@ private struct TraceMarkdownSource: NSViewRepresentable {
     }
 }
 
-private struct TraceMarkdownPreview: View {
+struct TraceMarkdownPreview: View {
     let source: String
 
     var body: some View {
