@@ -68,6 +68,12 @@ public actor CoreClient {
         return try await request(method, params: params, timeout: .seconds(5), progress: nil, backgroundRead: true)
     }
 
+    func sharedSearchRequest<Params: Encodable & Sendable, Result: Decodable & Sendable>(
+        _ params: Params
+    ) async throws -> Result {
+        try await request("search.shared", params: params, timeout: .seconds(5), progress: nil, backgroundRead: true)
+    }
+
     #if DEBUG
     func developerDiagnostics() async throws -> DeveloperDiagnostics {
         try await request("dev.diagnostics", params: EmptyParams(), timeout: .seconds(5),

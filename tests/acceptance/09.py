@@ -38,14 +38,14 @@ def check_release(root):
     check_build_symbols(bundle, helper, development=False)
     home = root / 'empty release home'
     home.mkdir()
-    env = dict(os.environ, HOME=str(home), TRACE_TEST_SCHEMA='2',
-               TRACE_TEST_MIGRATION_FAIL='1', TRACE_TEST_AUTO_FAIL='1')
+    env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=os.defpath, GOTELEMETRY='off',
+               TRACE_TEST_SCHEMA='2', TRACE_TEST_MIGRATION_FAIL='1', TRACE_TEST_AUTO_FAIL='1')
     frames = b''.join(json.dumps(dict(v=1, id=method, method=method, params={})).encode() + b'\n'
                       for method in ('hello', 'dev.seed', 'dev.clearDemo', 'dev.fault', 'dev.diagnostics'))
     process = subprocess.run([helper], input=frames, capture_output=True, env=env, timeout=8, check=True)
     responses = [json.loads(line) for line in process.stdout.splitlines()]
     require(len(responses) == 5 and responses[0]['result']['profile'] == 'prod'
-            and responses[0]['result']['build'] == '0.1.0'
+            and responses[0]['result']['build'] == '0.2.0'
             and all(item['error']['code'] == 'UNKNOWN_METHOD' for item in responses[1:]),
             'Release содержит команды режима разработки')
     require(not list(home.iterdir()), 'Release попытался создать профиль при закрытых dev-командах')

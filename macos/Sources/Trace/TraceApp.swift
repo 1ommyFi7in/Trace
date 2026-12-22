@@ -276,9 +276,17 @@ private struct WorkspaceCommands: Commands {
                 guard model.canNavigateWorkspace else { return }
                 openWindow(id: "workspace")
                 NSApplication.shared.activate(ignoringOtherApps: true)
-                model.commandPalettePresented = true
+                model.presentCommandPalette()
             }
             .keyboardShortcut("k")
+            .disabled(!model.canNavigateWorkspace)
+            Button("Общий поиск…") {
+                guard model.canNavigateWorkspace else { return }
+                openWindow(id: "workspace")
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                model.presentCommandPalette(shared: true)
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
             .disabled(!model.canNavigateWorkspace)
             Divider()
             ForEach(WorkspaceSection.commonGroups.indices, id: \.self) { index in

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public struct WorkspaceView: View {
@@ -7,6 +8,14 @@ public struct WorkspaceView: View {
     @State private var confirmLinkedNavigation = false
     @State private var returnToOverview = false
     @State private var pendingOverviewEntry = false
+    @State private var paletteDestination: SearchDestination?
+    @State private var pendingEntryScope: SharedSearchScope?
+    @State private var detailReveal = 0
+
+    private struct SearchDestination {
+        let item: SharedSearchItem
+        let scope: SharedSearchScope
+    }
 
     public init(model: WorkspaceModel) {
         self.model = model
@@ -21,7 +30,7 @@ public struct WorkspaceView: View {
         } detail: {
             if model.section == .inbox {
                 InboxView(inbox: model.inbox, openQuickEntry: model.openQuickEntry,
-                          returnToOverview: returnToOverview ? goBackToOverview : nil)
+                          returnToOverview: returnToOverview ? goBackToOverview : nil, detailReveal: detailReveal)
                     .disabled(model.switchingDatabase)
                     .navigationTitle("Входящие")
             } else if model.section == .focus {
@@ -30,11 +39,11 @@ public struct WorkspaceView: View {
                     .navigationTitle("Фокус")
             } else if model.section == .people {
                 DirectoryView(model: model.people, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
-                              startPersonMeeting: { startMeeting(.person($0)) })
+                              startPersonMeeting: { startMeeting(.person($0)) }, detailReveal: detailReveal)
                     .navigationTitle("Люди")
             } else if model.section == .projects {
                 DirectoryView(model: model.projects, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
-                              startProjectMeeting: { startMeeting(.project($0)) })
+                              startProjectMeeting: { startMeeting(.project($0)) }, detailReveal: detailReveal)
                     .navigationTitle("Проекты")
             } else if model.section == .meetings {
                 MeetingView(model: model.meetings, destination: $meetingDestination,
@@ -64,10 +73,10 @@ public struct WorkspaceView: View {
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 Button {
-                    if model.canNavigateWorkspace { model.commandPalettePresented = true }
+                    model.presentCommandPalette()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
+                        Image(systemName: "command")
                         Text("Переход")
                         Text("⌘K").font(.caption.monospaced()).foregroundStyle(.secondary)
                             .accessibilityHidden(true)
@@ -77,6 +86,14 @@ public struct WorkspaceView: View {
                 .accessibilityLabel("Быстрый переход")
                 .help("Быстрый переход (⌘K)")
                 .accessibilityIdentifier("workspace-command-palette")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button("Общий поиск", systemImage: "text.magnifyingglass") {
+                    model.presentCommandPalette(shared: true)
+                }
+                .disabled(!model.canNavigateWorkspace)
+                .help("Общий поиск (⌘⇧F)")
+                .accessibilityIdentifier("workspace-shared-search")
             }
             if model.isDevelopment {
                 ToolbarItem(placement: .automatic) {
@@ -96,27 +113,79 @@ public struct WorkspaceView: View {
         .onChange(of: model.section) { _, section in
             if section != .inbox { returnToOverview = false }
         }
-        .sheet(isPresented: $model.commandPalettePresented) {
-            TraceCommandPalette(model: model)
-                .tint(TraceTheme.accent)
+        .sheet(isPresented: $model.commandPalettePresented, onDismiss: followPaletteSelection) {
+            TraceCommandPalette(model: model) { item in
+                if let scope = model.sharedSearchScope {
+                    paletteDestination = SearchDestination(item: item, scope: scope)
+                }
+            }
+            .tint(TraceTheme.accent)
+        }
+        .background {
+            SharedSearchShortcut {
+                model.presentCommandPalette(shared: true)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .modifier(TraceDesignMonitor())
         .task { await model.startIfNeeded() }
         .confirmationDialog("Открыть другую запись без сохранения правок?", isPresented: $confirmLinkedNavigation) {
             Button("Отбросить правки", role: .destructive) {
-                if let pendingEntry {
+                if let pendingEntry, pendingEntryScope == nil || pendingEntryScope == model.sharedSearchScope {
                     returnToOverview = pendingOverviewEntry
-                    Task { await model.openLinkedEntry(pendingEntry) }
+                    let scope = pendingEntryScope
+                    Task { await model.openLinkedEntry(pendingEntry, scope: scope) }
                 }
                 pendingEntry = nil
+                pendingEntryScope = nil
             }
-            Button("Остаться", role: .cancel) { pendingEntry = nil }
+            Button("Остаться", role: .cancel) {
+                pendingEntry = nil
+                pendingEntryScope = nil
+            }
+            .smokeRenderedLabel("shared-search-stay")
         }
     }
 
-    private func openLinkedEntry(_ destination: EntryDestination, fromOverview: Bool = false) {
+    private func followPaletteSelection() {
+        guard let destination = paletteDestination else { return }
+        paletteDestination = nil
+        guard model.sharedSearchScope == destination.scope else { return }
+        let item = destination.item
+        switch item.type {
+        case .entry:
+            if model.inbox.selected?.id == item.id {
+                guard model.inbox.selected?.isPrivate == false else { return }
+                returnToOverview = false
+                model.section = .inbox
+                detailReveal += 1
+            } else {
+                openLinkedEntry(EntryDestination(sharedID: item.id, completed: item.completed),
+                                scope: destination.scope)
+            }
+        case .person:
+            if model.people.selected?.id == item.id {
+                model.section = .people
+                detailReveal += 1
+            } else {
+                Task { await model.openLinkedPerson(item.id, scope: destination.scope) }
+            }
+        case .project:
+            if model.projects.selected?.id == item.id {
+                model.section = .projects
+                detailReveal += 1
+            } else {
+                Task { await model.openLinkedProject(item.id, scope: destination.scope) }
+            }
+        }
+    }
+
+    private func openLinkedEntry(_ destination: EntryDestination, fromOverview: Bool = false,
+                                 scope: SharedSearchScope? = nil) {
         if model.inbox.hasChanges && model.inbox.selection != destination.id {
             pendingEntry = destination
+            pendingEntryScope = scope
             pendingOverviewEntry = fromOverview
             confirmLinkedNavigation = true
         } else if model.inbox.selection == destination.id && model.inbox.hasChanges {
@@ -124,7 +193,7 @@ public struct WorkspaceView: View {
             model.section = .inbox
         } else {
             returnToOverview = fromOverview
-            Task { await model.openLinkedEntry(destination) }
+            Task { await model.openLinkedEntry(destination, scope: scope) }
         }
     }
 
@@ -219,5 +288,44 @@ public struct WorkspaceView: View {
         }
         .frame(maxWidth: .infinity, minHeight: compact ? 23 : 29, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+
+struct SharedSearchShortcut: NSViewRepresentable {
+    let open: () -> Void
+
+    static func matches(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers == [.command, .shift], let character = event.charactersIgnoringModifiers else { return false }
+        if character.lowercased() == "f" { return true }
+        return event.keyCode == 3 && !character.unicodeScalars.allSatisfy(\.isASCII)
+    }
+
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+
+    func updateNSView(_ view: Monitor, context: Context) { view.open = open }
+
+    final class Monitor: NSView {
+        var open: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            // Resolve the exact modifier combination before list and text editor shortcuts.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window, window.isKeyWindow,
+                      window.attachedSheet == nil, SharedSearchShortcut.matches(event) else { return event }
+                self.open?()
+                return nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 }

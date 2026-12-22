@@ -78,9 +78,35 @@ def check_app_icon(app):
                     f'Неверный размер изображения {name}')
 
 
+def check_release_version(app, archive, built_info):
+    contents = app / 'Contents'
+    info = plistlib.loads((contents / 'Info.plist').read_bytes())
+    version = info['CFBundleShortVersionString']
+    build_number = info['CFBundleVersion']
+    require(version == built_info['CFBundleShortVersionString'] and build_number == built_info['CFBundleVersion'],
+            'Версии в собранном и распакованном Info.plist расходятся')
+    require(archive.name == f'Trace-{version}-{platform.machine()}.zip',
+            'Версия в имени архива и Info.plist расходится')
+    with tempfile.TemporaryDirectory(prefix='trace-release-version-') as temporary:
+        home = Path(temporary)
+        env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=SYSTEM_PATH, GOTELEMETRY='off',
+                   DOCKER_HOST=f'unix://{home / "no-docker.sock"}')
+        request = dict(v=1, id='release-version', method='hello', params={})
+        process = subprocess.run([contents / 'Helpers/trace-core'], input=json.dumps(request) + '\n',
+                                 text=True, capture_output=True, env=env, timeout=10, check=True)
+        reply = json.loads(process.stdout)
+        hello = reply.get('result', {})
+        require(reply.get('v') == 1 and reply.get('id') == request['id'] and reply.get('ok') is True
+                and hello.get('protocol') == 1 and hello.get('profile') == 'prod',
+                'Встроенный helper не подтвердил выпускной профиль и протокол')
+        require(hello.get('build') == version, 'Версии helper и Info.plist расходятся')
+        require(not list(home.iterdir()), 'Запрос версии создал файлы профиля')
+
+
 def unpack_release(root):
     built = ROOT / 'build/release/Trace.app'
-    version = plistlib.loads((built / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+    built_info = plistlib.loads((built / 'Contents/Info.plist').read_bytes())
+    version = built_info['CFBundleShortVersionString']
     source = built.parent / f'Trace-{version}-{platform.machine()}.zip'
     require(source.is_file(), 'Архив отсутствует после make release')
     archive = root / source.name
@@ -106,6 +132,7 @@ def unpack_release(root):
     subprocess.run(['/usr/bin/ditto', '-x', '-k', archive, kit], check=True, timeout=30)
     app = kit / 'Trace.app'
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+    check_release_version(app, archive, built_info)
     check_app_icon(app)
     for binary in ('Contents/MacOS/Trace', 'Contents/Helpers/trace-core'):
         result = subprocess.check_output(['/usr/bin/lipo', '-archs', app / binary], text=True, timeout=10)

@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-debug}
-version=0.1.0
+version=0.2.0
+build_number=2
 architecture=$(uname -m)
 case "$architecture" in
   arm64) go_arch=arm64 ;;
@@ -61,7 +62,7 @@ cat > "$contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>Trace</string>
 <key>CFBundleIconFile</key><string>Trace.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>$build_number</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>

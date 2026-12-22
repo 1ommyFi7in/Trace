@@ -28,10 +28,10 @@ git ls-tree -r --name-only HEAD | grep -Ei '^obsidian/|(^|/)(\.obsidian|\.agent|
 
 Для штатного обновления выполни `git push -u origin main`. Если Git сообщает о расхождении истории, выполни `git fetch origin` и проверь `git log --oneline --left-right main...origin/main`. Не используй принудительную отправку.
 
-Для готовой версии выбери существующий локальный тег из `git tag --list`. Например, для первой версии проверь, что тег указывает на нужный коммит, и отправь его одной командой с веткой.
+Для готовой версии выбери существующий локальный тег из `git tag --list`. Проверь, что тег указывает на проверенный коммит. Для примера ниже используется предварительный выпуск 0.2.0-rc.1. Скопируй полное имя своего тега вместе с суффиксом.
 
 ```bash
-tag=v0.1.0
+tag=v0.2.0-rc.1
 git show --no-patch --oneline "$tag"
 git push --atomic -u origin main "refs/tags/$tag"
 git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}"
@@ -39,17 +39,57 @@ git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}"
 
 У аннотированного тега хеш коммита показан в строке с `^{}`. Не передвигай опубликованные теги.
 
+Если сразу отправляешь несколько готовых тегов в пустой репозиторий, перечисли их явно. Для стабильной и предварительной версии используй их полные имена.
+
+```bash
+git push --atomic -u origin main refs/tags/v0.1.0 refs/tags/v0.2.0-rc.1
+git ls-remote origin refs/heads/main 'refs/tags/v*'
+```
+
+Если push недоступен, локальные теги и файлы остаются на этом Mac. Сверь имя владельца репозитория и активную учётную запись. При запрете записи в `main` опубликуй изменения в новой ветке и открой запрос на слияние. Если нет прав на сам репозиторий, сначала нужен доступ от его владельца. Не заменяй существующую историю и не помещай токены в команды.
+
 ## Релиз для Mac
 
 Используй ZIP от того же проверенного коммита. Если комплект нужно восстановить, открой отдельную чистую копию исходников на нужном теге, выполни `make release` и повтори проверку подписи и контрольной суммы. Новая сборка может отличаться побайтно.
 
 ```bash
-tag=v0.1.0
-archive="Trace-${tag#v}-arm64.zip"
+tag=v0.2.0-rc.1
+version="${tag#v}"
+archive="Trace-${version%%-*}-arm64.zip"
 codesign --verify --deep --strict build/release/Trace.app
 (cd build/release && shasum -a 256 "$archive" > "$archive.sha256" && shasum -a 256 -c "$archive.sha256")
 ```
 
+Если файлы уже сохранены в `build/distributions/$tag`, проверь их командой `(cd "build/distributions/$tag" && shasum -a 256 -c "$archive.sha256")`. Прикладывай проверенную пару из одного каталога. Для предварительной версии отметь **Set as a pre-release**. Стабильную версию выпускай после полного прогона соответствующего билета.
+
 На странице [нового выпуска](https://github.com/1ommyFi7in/Trace/releases/new) выбери уже отправленный тег. Приложи ZIP и соответствующий `.sha256`, укажи поддерживаемые системы, изменения и ограничения. Проверь опубликованную страницу выпуска и наличие обоих файлов. Автоматический архив исходников GitHub не содержит готового приложения.
+
+### Публикация через GitHub CLI
+
+После [настройки Git](https://cli.github.com/manual/gh_auth_setup-git) войди по HTTPS в учётную запись с правами на приватный репозиторий. Выбери существующий тег. Этот пример выполняй в корне проекта на Mac, где сохранены проверенные комплекты. Команда [gh release create](https://cli.github.com/manual/gh_release_create) загружает ZIP и SHA-256, проверяет наличие тега на GitHub и отмечает версию с суффиксом `-rc.*` как предварительную.
+
+```bash
+(
+  set -eu
+  repo=1ommyFi7in/Trace
+  tag=v0.2.0-rc.1
+  version="${tag#v}"
+  directory="build/distributions/$tag"
+  file="Trace-${version%%-*}-arm64.zip"
+  git rev-parse --verify "refs/tags/$tag^{commit}"
+  (cd "$directory" && shasum -a 256 -c "$file.sha256")
+  git show "$tag:docs/RELEASE.md" | grep -F "$(cut -c1-64 "$directory/$file.sha256")"
+  set --
+  case "$tag" in
+    *-rc.*) set -- --prerelease --latest=false ;;
+  esac
+  gh release create "$tag" "$directory/$file" "$directory/$file.sha256" \
+    --repo "$repo" --verify-tag --title "Trace $version для Mac" \
+    --notes "Apple Silicon, macOS 14+, Python 3.9+ и Docker Compose v2. Подпись ad hoc. Установка и изменения — https://github.com/$repo/tree/$tag" "$@"
+  gh release view "$tag" --repo "$repo" --json tagName,isPrerelease,assets,url
+)
+```
+
+Если релиз уже существует, открой его и сравни состав и контрольную сумму. Не перезаписывай файлы опубликованного выпуска.
 
 Временный ключ развёртывания после отправки нужно отозвать в настройках репозитория и удалить его локальную пару. Для будущих отправок настрой собственный доступ через GitHub CLI или учётные данные Git.

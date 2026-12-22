@@ -115,6 +115,11 @@ struct ReleaseSmokeHarness {
         try? String(pid).write(to: root.appendingPathComponent("ui-pid"), atomically: true, encoding: .utf8)
         let result: [String: Any]
         do {
+            if fixture.phase == "macos-layout",
+               let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+               session["CGSSessionScreenIsLocked"] as? Bool == true {
+                throw ReleaseSmokeModel.Failure.check("macos_session_screen_locked")
+            }
             let window = try await wait("workspace_window") {
                 NSApplication.shared.windows.first(where: {
                     $0.isVisible && ["Обзор", "Trace"].contains($0.title)
@@ -146,7 +151,22 @@ struct ReleaseSmokeHarness {
             } else if fixture.phase == "usability" {
                 snapshot = try await usability(model: model, window: window, files: files, observe: observe)
             } else if fixture.phase == "macos-layout" {
-                snapshot = try await macOSLayout(model: model, window: window, files: files, observe: observe)
+                do {
+                    snapshot = try await macOSLayout(model: model, window: window, files: files, observe: observe)
+                } catch {
+                    let active = NSApp.keyWindow ?? window.attachedSheet ?? window
+                    let states = NSApp.windows.filter { $0.isVisible || $0 === window }.map { candidate in
+                        "window: \(candidate.title), visible: \(candidate.isVisible), key: \(candidate.isKeyWindow), "
+                            + "can become key: \(candidate.canBecomeKey), first responder: \(String(describing: candidate.firstResponder.map { type(of: $0) }))"
+                    }
+                    let labels = ["application active: \(NSApp.isActive), policy: \(NSApp.activationPolicy().rawValue)"]
+                        + states + accessibilityStrings(active)
+                    try? labels.joined(separator: "\n").write(
+                        to: root.appendingPathComponent("accessibility.txt"), atomically: true, encoding: .utf8
+                    )
+                    try? await capture(active, name: "failed-macos-layout")
+                    throw error
+                }
             } else if fixture.phase == "reminders" {
                 do {
                     snapshot = try await reminders(model: model, window: window, files: files)
@@ -183,6 +203,17 @@ struct ReleaseSmokeHarness {
                     )
                     throw error
                 }
+            } else if fixture.phase == "shared-search" {
+                do {
+                    snapshot = try await sharedSearch(model: model, window: window)
+                } catch {
+                    let active = NSApp.keyWindow ?? window.attachedSheet ?? window
+                    try? await capture(window, name: "failed-shared-search")
+                    try? accessibilityStrings(active).joined(separator: "\n").write(
+                        to: root.appendingPathComponent("accessibility.txt"), atomically: true, encoding: .utf8
+                    )
+                    throw error
+                }
             } else {
                 snapshot = try await ReleaseSmokeModel.run(fixture.phase, model: model, files: files, observe: observe)
             }
@@ -196,7 +227,7 @@ struct ReleaseSmokeHarness {
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .prettyPrinted]) {
             try? data.write(to: root.appendingPathComponent("ui-result.json"), options: .atomic)
         }
-        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace"].contains(fixture.phase) {
+        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search"].contains(fixture.phase) {
             model.commandPalettePresented = false
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -582,8 +613,12 @@ struct ReleaseSmokeHarness {
 
         let menu = try await wait("navigation_menu", navigationMenu)
         let expected = WorkspaceSection.commonGroups.flatMap { $0 }
-        guard menu.items.filter({ !$0.isSeparatorItem }).map(\.title) == ["Быстрый переход…"] + expected.map(\.title),
-              menu.items.filter(\.isSeparatorItem).count == 3 else {
+        let paletteItems = ["Быстрый переход…", "Общий поиск…"]
+        guard menu.items.filter({ !$0.isSeparatorItem }).map(\.title) == paletteItems + expected.map(\.title),
+              menu.items.filter(\.isSeparatorItem).count == 3,
+              let searchShortcut = menu.item(withTitle: "Общий поиск…"),
+              searchShortcut.keyEquivalent.lowercased() == "f",
+              searchShortcut.keyEquivalentModifierMask.contains([.command, .shift]) else {
             throw ReleaseSmokeModel.Failure.check("navigation_items")
         }
         for section in expected where section != .overview {
@@ -619,6 +654,7 @@ struct ReleaseSmokeHarness {
         let _ = try await wait("transfer_keyboard") { model.section == .transfer ? true : nil }
         try shortcut("2", code: 19, window: window)
         let _ = try await wait("settings_keyboard") { model.section == .settings ? true : nil }
+        try await waitForKeySmokeWindow(window, step: "workspace_key_before_preferences")
         try shortcut(",", code: 43, window: window)
         let preferences = try await wait("preferences_keyboard") {
             NSApp.windows.first { $0 !== window && $0.isVisible && $0.isKeyWindow }
@@ -907,11 +943,22 @@ struct ReleaseSmokeHarness {
                 ? true : nil
         }
         try await capture(quick, name: "quick-entry-" + (text.contains("релиза") ? "first" : "second"))
+        try await waitForKeySmokeWindow(quick, step: "quick_key_before_save")
+        _ = try await wait("usability_quick_ready_before_save") {
+            guard NSApp.isActive, quick.isKeyWindow,
+                  (quick.firstResponder as? NSTextView)?.string == text,
+                  ReleaseSmokeModel.quickCanSave(model, text: text) else { return nil as Bool? }
+            return true
+        }
         try key("\r", code: 36, modifiers: .command, window: quick)
         let _ = try await wait("usability_quick_save") {
             !quick.isVisible && ReleaseSmokeModel.layoutSelection(model) == text ? true : nil
         }
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func waitForKeySmokeWindow(_ window: NSWindow, step: String) async throws {
+        _ = try await wait(step) { NSApp.isActive && window.isKeyWindow ? true : nil }
     }
 
     private func filterField(_ view: NSView?) -> NSTextField? {
@@ -1136,7 +1183,7 @@ struct ReleaseSmokeHarness {
 
     private func bitmap(_ window: NSWindow) throws -> NSBitmapImageRep {
         guard let content = window.contentView,
-              let view = ["layout", "usability", "macos-layout", "adaptive-workspace"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
+              let view = ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
               view.window === window,
               let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw ReleaseSmokeModel.Failure.check("capture")
@@ -1150,7 +1197,7 @@ struct ReleaseSmokeHarness {
     private func capture(_ window: NSWindow, name: String) async throws {
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search"].contains(fixture.phase), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
             image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
         } else {
@@ -1178,7 +1225,7 @@ struct ReleaseSmokeHarness {
         configuration.width = Int(window.frame.width * window.backingScaleFactor)
         configuration.height = Int(window.frame.height * window.backingScaleFactor)
         configuration.showsCursor = false
-        if ["reminders", "focus-markdown", "adaptive-workspace"].contains(fixture.phase) {
+        if ["reminders", "focus-markdown", "adaptive-workspace", "shared-search"].contains(fixture.phase) {
             configuration.includeChildWindows = true
         }
         configuration.ignoreShadowsSingleWindow = true
@@ -1458,6 +1505,171 @@ private extension ReleaseSmokeHarness {
         }
         clip.scroll(to: origin)
         scroll.reflectScrolledClipView(clip)
+    }
+}
+
+private extension ReleaseSmokeHarness {
+    func sharedSearch(model: WorkspaceModel, window: NSWindow) async throws -> [String: String] {
+        let original = "Синтетическая экспедиция %_ к дальнему полигону проверки общего поиска"
+        let person = "Синтетическая экспедиция и вымышленный координатор дальнего полигона"
+        let project = "Синтетическая экспедиция и вымышленный проект дальнего полигона"
+        let draft = "Синтетический несохранённый черновик"
+
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try shortcut("k", code: 40, window: window)
+        let palette = try await wait("local_command_palette") {
+            guard let sheet = window.attachedSheet, sheet.firstResponder is NSTextView,
+                  nativeLabel("palette-row:Обзор", window: sheet) != nil else { return nil as NSWindow? }
+            return sheet
+        }
+        try key("экспедиция", code: 0, window: palette)
+        try await checkRendered(palette, step: "commands_keep_local_filter", label: "palette-commands-empty")
+        try key("\u{1b}", code: 53, window: palette)
+        _ = try await wait("local_command_palette_escape") { window.attachedSheet == nil ? true : nil }
+
+        let sheet = try await openSharedSearch(window)
+        try await replaceSharedQuery("экспедиция", sheet: sheet)
+        let rows = Set([1, 2, 3, 8, 9].map { "shared-search-row:" + sharedID($0) })
+        _ = try await wait("shared_exact_scope") {
+            let labels = self.accessibilityStrings(sheet)
+            return Set(labels.filter { $0.hasPrefix("shared-search-row:") }) == rows &&
+                !labels.contains(where: { $0.contains("закрытый-синтетический-маркер") }) ? true : nil
+        }
+        try await checkRendered(sheet, step: "shared_person_type", label: "shared-search-type:" + sharedID(2) + ":person")
+        try await checkRendered(sheet, step: "shared_project_type", label: "shared-search-type:" + sharedID(3) + ":project")
+        let initial = try await wait("shared_selects_first") { selectedSharedRow(sheet) }
+        try key("\u{f701}", code: 125, window: sheet)
+        _ = try await wait("shared_arrow_down") {
+            guard let row = selectedSharedRow(sheet), row != initial else { return nil as String? }
+            return row
+        }
+        try key("\u{f700}", code: 126, window: sheet)
+        _ = try await wait("shared_arrow_up") { selectedSharedRow(sheet) == initial ? true : nil }
+
+        try await capture(window, name: "shared-wide-light")
+        try await adaptiveAppearance(.dark, model: model, window: window)
+        try await capture(window, name: "shared-wide-dark")
+        window.setContentSize(NSSize(width: 690, height: 500))
+        _ = try await wait("shared_compact_window") {
+            guard let view = window.contentView,
+                  view.bounds.width <= 720, sheet.frame.width <= window.frame.width,
+                  sheet.firstResponder is NSTextView,
+                  selectedSharedRow(sheet) == initial else { return nil as Bool? }
+            return true
+        }
+        try await capture(window, name: "shared-compact-dark")
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try await capture(window, name: "shared-compact-light")
+        try await adaptiveAppearance(.dark, model: model, window: window)
+
+        try await replaceSharedQuery("закрытый-синтетический-маркер", sheet: sheet)
+        try await checkRendered(sheet, step: "shared_no_private_match", label: "shared-search-empty")
+        try await capture(window, name: "shared-empty-compact-dark")
+
+        try await replaceSharedQuery("постраничная-выдача", sheet: sheet)
+        try await expectSharedSelection(100, sheet: sheet, step: "shared_first_page_selected")
+        for _ in 0..<20 { try key("\u{f701}", code: 125, window: sheet) }
+        try await checkRendered(sheet, step: "shared_continuation", label: "shared-search-more")
+        try key("\r", code: 36, window: sheet)
+        try await checkRendered(sheet, step: "shared_next_page_arrived", label: "shared-search-row:" + sharedID(120))
+        if selectedSharedRow(sheet) != "shared-search-selected:" + sharedID(120) {
+            try key("\u{f701}", code: 125, window: sheet)
+        }
+        try await expectSharedSelection(120, sheet: sheet, step: "shared_next_page_selected")
+
+        try await replaceSharedQuery("координатор", sheet: sheet)
+        try await replaceSharedQuery("%_", sheet: sheet)
+        try await expectSharedSelection(1, sheet: sheet, step: "shared_latest_query_entry")
+        try await checkRendered(sheet, step: "shared_entry_type", label: "shared-search-type:" + sharedID(1) + ":entry")
+        try key("\r", code: 36, window: sheet)
+        let editor = try await wait("shared_opens_unloaded_entry") {
+            guard window.attachedSheet == nil, model.section == .inbox else { return nil as NSTextView? }
+            return findTextEditor(window.contentView, text: original)
+        }
+        guard window.makeFirstResponder(editor) else {
+            throw ReleaseSmokeModel.Failure.check("shared_entry_editor_focus")
+        }
+        try key("a", code: 0, modifiers: .command, window: window)
+        try key(draft, code: 0, window: window)
+        _ = try await wait("shared_entry_draft_changed") {
+            ReleaseSmokeModel.usabilityHasDraft(model, draft) ? true : nil
+        }
+
+        let guarded = try await openSharedSearch(window)
+        try await replaceSharedQuery("% отдельно", sheet: guarded)
+        try await expectSharedSelection(8, sheet: guarded, step: "shared_other_entry_with_draft")
+        try key("\r", code: 36, window: guarded)
+        let alert = try await wait("shared_route_checks_draft") {
+            NSApp.windows.first { candidate in
+                guard candidate.isVisible else { return false }
+                let labels = self.accessibilityStrings(candidate)
+                return labels.contains("Отбросить правки") && labels.contains("Остаться")
+            }
+        }
+        try key("\u{1b}", code: 53, window: alert)
+        let retained = try await wait("shared_cancel_preserves_entry_draft") {
+            guard model.section == .inbox, window.attachedSheet == nil,
+                  ReleaseSmokeModel.usabilityHasDraft(model, draft) else { return nil as NSTextView? }
+            return findTextEditor(window.contentView, text: draft)
+        }
+        guard window.makeFirstResponder(retained) else {
+            throw ReleaseSmokeModel.Failure.check("shared_retained_draft_focus")
+        }
+        try key("a", code: 0, modifiers: .command, window: window)
+        try key(original, code: 0, window: window)
+        _ = try await wait("shared_restore_original_body") { retained.string == original ? true : nil }
+
+        let people = try await openSharedSearch(window)
+        try await replaceSharedQuery("координатор", sheet: people)
+        try await expectSharedSelection(2, sheet: people, step: "shared_person_selected")
+        try key("\r", code: 36, window: people)
+        _ = try await wait("shared_opens_exact_person") {
+            guard window.attachedSheet == nil, model.section == .people else { return nil as SmokeRenderedLabel? }
+            return visibleLabel(person, window: window)
+        }
+
+        let projects = try await openSharedSearch(window)
+        try await replaceSharedQuery("trace-193", sheet: projects)
+        try await expectSharedSelection(3, sheet: projects, step: "shared_project_selected")
+        try key("\r", code: 36, window: projects)
+        _ = try await wait("shared_opens_exact_project") {
+            guard window.attachedSheet == nil, model.section == .projects else { return nil as SmokeRenderedLabel? }
+            return visibleLabel(project, window: window)
+        }
+        return ["commands": "local+escape", "keyboard": "shortcut+arrows+return", "scope": "shared-only",
+                "navigation": "entry+person+project+draft-guard", "query": "replacement+empty+more",
+                "layout": "wide+compact+light+dark"]
+    }
+
+    func sharedID(_ index: Int) -> String {
+        "19000000-0000-0000-0000-" + String(format: "%012d", index)
+    }
+
+    func selectedSharedRow(_ sheet: NSWindow) -> String? {
+        accessibilityStrings(sheet).first { $0.hasPrefix("shared-search-selected:") }
+    }
+
+    func openSharedSearch(_ window: NSWindow) async throws -> NSWindow {
+        try key("f", code: 3, modifiers: [.command, .shift], window: window)
+        return try await wait("shared_search_focus") {
+            guard let sheet = window.attachedSheet, sheet.firstResponder is NSTextView,
+                  nativeLabel("shared-search", window: sheet) != nil else { return nil as NSWindow? }
+            return sheet
+        }
+    }
+
+    func replaceSharedQuery(_ query: String, sheet: NSWindow) async throws {
+        try key("a", code: 0, modifiers: .command, window: sheet)
+        try key(query, code: 0, window: sheet)
+        _ = try await wait("shared_query_input") {
+            (sheet.firstResponder as? NSTextView)?.string == query ? true : nil
+        }
+    }
+
+    func expectSharedSelection(_ index: Int, sheet: NSWindow, step: String) async throws {
+        _ = try await wait(step) {
+            selectedSharedRow(sheet) == "shared-search-selected:" + sharedID(index) ? true : nil
+        }
     }
 }
 #endif

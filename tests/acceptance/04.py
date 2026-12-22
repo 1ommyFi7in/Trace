@@ -18,6 +18,26 @@ from db import Cluster, require, pack
 from roundtrip import dispose_and_check, inspect_storage, rows
 
 
+TEST_OVERRIDES = {
+    'TRACE_TEST_AUTO_FAIL', 'TRACE_TEST_CLOCK_FILE', 'TRACE_TEST_DOCKER_UNAVAILABLE',
+    'TRACE_TEST_MIGRATION_FAIL', 'TRACE_TEST_NOW', 'TRACE_TEST_RENAME_FAULT',
+    'TRACE_TEST_SCHEMA', 'TZ',
+}
+
+
+def local_docker():
+    host = os.environ.get('DOCKER_HOST')
+    require(not host or host.startswith('unix:///'), 'Нужен локальный Unix-сокет Docker')
+    if os.environ.get('DOCKER_CONTEXT') or not host:
+        host = subprocess.check_output(
+            ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
+            text=True, timeout=8,
+        ).strip()
+    require(host.startswith('unix:///') and Path(host[len('unix://'):]).is_socket(),
+            'Нужен локальный Unix-сокет Docker')
+    return host
+
+
 class Core:
     def __init__(self, process):
         self.process = process
@@ -79,16 +99,29 @@ class Core:
 
 @contextlib.contextmanager
 def core(binary, cluster, *, forbidden_stderr=(), **override):
-    env = dict(os.environ, TRACE_TEST_HOME=str(cluster.home), TRACE_TEST_PORT=str(cluster.port),
-               TRACE_TEST_PROJECT=cluster.project, GOTELEMETRY='off')
-    env.update(override)
-    (cluster.home / '.trace-test').write_text(f'Trace test profile\n{cluster.port}\n')
-    with tempfile.TemporaryFile() as errors:
+    temp = Path(tempfile.gettempdir())
+    home = cluster.home.resolve()
+    require(home.parent.parent == temp.resolve() and home.parent.name.startswith('trace-core-test-')
+            and cluster.project.startswith('trace_test_') and cluster.port not in {55432, 55433},
+            'Ожидался временный профиль приёмки')
+    require(override.keys() <= TEST_OVERRIDES, 'Неподдерживаемая настройка тестового helper')
+    docker_host = local_docker()
+    (home / '.trace-test').write_text(f'Trace test profile\n{cluster.port}\n')
+    secret = cluster.password.read_bytes().strip()
+    with tempfile.TemporaryDirectory(prefix='trace-helper-home-') as isolated_home, tempfile.TemporaryFile() as errors:
+        env = dict(
+            HOME=isolated_home, CFFIXED_USER_HOME=isolated_home, TMPDIR=str(temp),
+            PATH=os.environ.get('PATH', os.defpath), DOCKER_HOST=docker_host, GOTELEMETRY='off',
+            TRACE_TEST_HOME=str(cluster.home), TRACE_TEST_PORT=str(cluster.port), TRACE_TEST_PROJECT=cluster.project,
+            **override,
+        )
         process = subprocess.Popen([binary], env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=errors)
         client = Core(process)
-        secret = cluster.password.read_bytes().strip()
         try:
+            hello = client.request('hello')
+            require(isinstance(hello, dict) and hello.get('profile') == 'test' and hello.get('protocol') == 1,
+                    'Ожидались профиль test и протокол 1')
             yield client
         finally:
             try:
@@ -289,13 +322,7 @@ def test_transfer(binary, a, b, root):
 
 def run():
     os.umask(0o077)
-    endpoint = subprocess.check_output(
-        ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
-        text=True, timeout=8,
-    ).strip()
-    require(endpoint.startswith('unix:///') and
-            (not os.getenv('DOCKER_HOST') or os.environ['DOCKER_HOST'].startswith('unix:///')),
-            'Нужен локальный Unix-контекст Docker')
+    local_docker()
     with tempfile.TemporaryDirectory(prefix='trace-core-test-') as tmp, contextlib.ExitStack() as stack:
         root = Path(tmp)
         binary = root / 'trace-core'

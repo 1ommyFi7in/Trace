@@ -1,0 +1,180 @@
+import Foundation
+import Observation
+
+struct SharedSearchItem: Decodable, Hashable, Sendable {
+    enum Kind: String, Decodable, Hashable, Sendable {
+        case person, project, entry
+    }
+
+    struct Key: Hashable, Sendable {
+        let type: Kind
+        let id: UUID
+    }
+
+    let id: UUID
+    let type: Kind
+    let title: String
+    let subtitle: String
+    let kind: String?
+    let completed: Bool
+
+    var key: Key { Key(type: type, id: id) }
+}
+
+struct SharedSearchPage: Decodable, Sendable {
+    let items: [SharedSearchItem]
+    let nextCursor: String?
+}
+
+struct SharedSearchScope: Equatable {
+    let workspace: UUID
+    let database: String?
+}
+
+private struct SharedSearchParams: Encodable, Sendable {
+    let query: String
+    let cursor: String?
+}
+
+extension CoreClient {
+    func sharedSearch(_ query: String, cursor: String?) async throws -> SharedSearchPage {
+        try await sharedSearchRequest(SharedSearchParams(query: query, cursor: cursor))
+    }
+}
+
+@MainActor @Observable
+final class SharedSearchModel {
+    private struct Request {
+        let generation: Int
+        let query: String
+        let cursor: String?
+    }
+
+    private let fetch: @Sendable (String, String?) async throws -> SharedSearchPage
+    private let debounce: Duration
+    private var generation = 0
+    private var delay: Task<Void, Never>?
+    private var pending: Request?
+    private var reading = false
+
+    private(set) var query = ""
+    private(set) var scope: SharedSearchScope?
+    private(set) var items: [SharedSearchItem] = []
+    private(set) var nextCursor: String?
+    private(set) var loading = false
+    private(set) var error: String?
+    private(set) var unsupported = false
+    private var restartOnRetry = false
+
+    var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var queryTooLong: Bool { trimmedQuery.unicodeScalars.count > 160 }
+
+    init(client: CoreClient) {
+        self.fetch = { try await client.sharedSearch($0, cursor: $1) }
+        self.debounce = .milliseconds(250)
+    }
+
+    init(debounce: Duration, fetch: @escaping @Sendable (String, String?) async throws -> SharedSearchPage) {
+        self.fetch = fetch
+        self.debounce = debounce
+    }
+
+    func setScope(_ scope: SharedSearchScope?) {
+        guard scope != self.scope else { return }
+        self.scope = scope
+        reset()
+    }
+
+    func reset() {
+        query = ""
+        unsupported = false
+        invalidate()
+    }
+
+    func update(_ value: String) {
+        guard value != query else { return }
+        query = value
+        invalidate()
+        guard !trimmedQuery.isEmpty, !queryTooLong, scope != nil, !unsupported else { return }
+        let request = Request(generation: generation, query: trimmedQuery, cursor: nil)
+        let debounce = debounce
+        loading = true
+        delay = Task { [weak self] in
+            do { try await Task.sleep(for: debounce) } catch { return }
+            self?.enqueue(request)
+        }
+    }
+
+    func more() {
+        guard let nextCursor, !loading else { return }
+        enqueue(Request(generation: generation, query: trimmedQuery,
+                        cursor: nextCursor))
+    }
+
+    func retry() {
+        guard !loading, !unsupported, scope != nil else { return }
+        guard !trimmedQuery.isEmpty, !queryTooLong else { return }
+        if restartOnRetry { invalidate() }
+        enqueue(Request(generation: generation, query: trimmedQuery, cursor: nextCursor))
+    }
+
+    private func invalidate() {
+        generation += 1
+        delay?.cancel()
+        delay = nil
+        pending = nil
+        items = []
+        nextCursor = nil
+        loading = false
+        error = nil
+        restartOnRetry = false
+    }
+
+    private func enqueue(_ request: Request) {
+        guard request.generation == generation else { return }
+        pending = request
+        loading = true
+        error = nil
+        guard !reading else { return }
+        reading = true
+        Task { [weak self] in await self?.drain() }
+    }
+
+    private func drain() async {
+        defer { reading = false }
+        while let request = pending {
+            pending = nil
+            await run(request)
+        }
+    }
+
+    private func run(_ request: Request) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        defer {
+            if request.generation == generation { loading = false }
+        }
+        while request.generation == generation {
+            do {
+                let page = try await fetch(request.query, request.cursor)
+                guard request.generation == generation else { return }
+                var seen = Set(items.map(\.key))
+                items += page.items.filter { seen.insert($0.key).inserted }
+                nextCursor = page.nextCursor
+                return
+            } catch CoreClientError.busy where ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(150))
+            } catch {
+                guard request.generation == generation else { return }
+                unsupported = (error as? CoreProblem)?.code == "UNKNOWN_METHOD"
+                if request.cursor != nil, (error as? CoreProblem)?.code == "VALIDATION" {
+                    restartOnRetry = true
+                    nextCursor = nil
+                    self.error = "Срок действия страницы истёк. Начните поиск заново."
+                } else if !unsupported {
+                    self.error = "Не удалось загрузить результаты. Повторите поиск."
+                }
+                return
+            }
+        }
+    }
+}

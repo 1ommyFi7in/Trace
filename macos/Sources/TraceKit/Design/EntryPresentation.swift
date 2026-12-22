@@ -2,6 +2,12 @@ import SwiftUI
 
 extension TraceEntry {
     var presentation: (title: String, symbol: String, tint: Color) {
+        EntryPresentation.presentation(kind)
+    }
+}
+
+enum EntryPresentation {
+    static func presentation(_ kind: String?) -> (title: String, symbol: String, tint: Color) {
         switch kind {
         case "action": ("Действие", "checkmark.circle", .blue)
         case "waiting": ("Ожидание", "clock", .orange)

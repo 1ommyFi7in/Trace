@@ -16,14 +16,15 @@ import (
 )
 
 type Service struct {
-	profile      config.Profile
-	build        string
-	lock         *os.File
-	pool         *pgxpool.Pool
-	now          func() (time.Time, error)
-	focusCursors map[string]focusCursor
-	registry     []migrations.Migration
-	registryErr  error
+	profile       config.Profile
+	build         string
+	lock          *os.File
+	pool          *pgxpool.Pool
+	now           func() (time.Time, error)
+	focusCursors  map[string]focusCursor
+	searchCursors map[string]searchCursor
+	registry      []migrations.Migration
+	registryErr   error
 	developerState
 }
 
@@ -57,6 +58,7 @@ func (s *Service) Close() {
 }
 
 func (s *Service) closePool() {
+	s.searchCursors = nil
 	if s.pool != nil {
 		s.pool.Close()
 		s.pool = nil
@@ -73,6 +75,9 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 		return s.focus(ctx, request.Params)
 	case "focus.explain":
 		return s.explainFocus(ctx, request.Params)
+	case "search.shared":
+		result, err := s.sharedSearch(ctx, request.Params)
+		return result, recordsProblem(err), false
 	case "attachments.add", "attachments.list", "attachments.save", "attachments.remove":
 		return s.attachments(ctx, request)
 	case "people.list", "people.get", "people.create", "people.update", "people.archive",

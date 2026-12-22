@@ -9,6 +9,7 @@ struct InboxView: View {
     @Bindable var inbox: InboxModel
     var openQuickEntry: () -> Void
     var returnToOverview: (() -> Void)? = nil
+    var detailReveal = 0
     @State private var query = ""
     @State private var pendingDestination: Destination?
     @State private var confirmDiscard = false
@@ -57,6 +58,12 @@ struct InboxView: View {
         .traceSectionBackground(.blue)
         .onChange(of: inbox.selected?.id, initial: true) { _, id in
             detailPresented = id != nil
+        }
+        .onChange(of: detailReveal) { _, _ in
+            if inbox.selected != nil {
+                searchFocused = false
+                detailPresented = true
+            }
         }
         .onChange(of: searchFocused) { _, focused in
             if focused { detailPresented = false }

@@ -6,6 +6,7 @@ struct DirectoryView: View {
     var openPerson: (UUID) -> Void
     var startPersonMeeting: ((TracePerson) -> Void)? = nil
     var startProjectMeeting: ((TraceProject) -> Void)? = nil
+    var detailReveal = 0
     @State private var draft = DirectoryDraft()
     @State private var draftID = UUID()
     @State private var noteID = UUID()
@@ -128,6 +129,12 @@ struct DirectoryView: View {
         .traceSectionBackground(model.kind == .people ? .purple : .teal)
         .onChange(of: model.selected?.id, initial: true) { _, id in
             detailPresented = id != nil
+        }
+        .onChange(of: detailReveal) { _, _ in
+            if model.selected != nil {
+                searchFocused = false
+                detailPresented = true
+            }
         }
         .onChange(of: searchFocused) { _, focused in
             if focused { detailPresented = false }

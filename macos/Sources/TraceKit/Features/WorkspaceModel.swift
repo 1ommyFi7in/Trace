@@ -90,12 +90,26 @@ public final class WorkspaceModel {
             if oldValue == .personal && section != .personal { resetPersonal() }
         }
     }
-    public var commandPalettePresented = false
+    public var commandPalettePresented = false {
+        didSet {
+            if !commandPalettePresented { sharedSearch.reset() }
+        }
+    }
+    var paletteMode: TracePaletteMode = .commands
+    let sharedSearch: SharedSearchModel
+
+    public func presentCommandPalette(shared: Bool = false) {
+        guard canNavigateWorkspace else { return }
+        paletteMode = shared ? .shared : .commands
+        commandPalettePresented = true
+    }
     private(set) var personalOpen = false
     #if TRACE_RELEASE_SMOKE
     public var smokeAccessibility = false
     #endif
-    public private(set) var connection: Connection = .waiting
+    public private(set) var connection: Connection = .waiting {
+        didSet { sharedSearch.setScope(sharedSearchScope) }
+    }
     public private(set) var hello: CoreHello?
     public private(set) var healthProblem: CoreProblem?
     public private(set) var attempts = 0
@@ -136,7 +150,16 @@ public final class WorkspaceModel {
     private let preferences: UserDefaults?
     private var closing = false
     private var navigationEpoch = 0
-    private(set) var switchingDatabase = false
+    private(set) var switchingDatabase = false {
+        didSet { sharedSearch.setScope(sharedSearchScope) }
+    }
+
+    var sharedSearchScope: SharedSearchScope? {
+        guard !switchingDatabase, case .connected(let health) = connection, let workspace = health.workspace else {
+            return nil
+        }
+        return SharedSearchScope(workspace: workspace, database: health.database)
+    }
     private var lastAutomaticCheck: Date?
 
     public init(client: CoreClient, isDevelopment: Bool, preferences: UserDefaults?,
@@ -159,6 +182,7 @@ public final class WorkspaceModel {
         self.hotKey = QuickEntryHotKey(preferences: preferences, registrar: CarbonHotKeyRegistration())
         self.transfer = TransferModel(client: client, preferences: preferences)
         self.overview = OverviewModel(client: client)
+        self.sharedSearch = SharedSearchModel(client: client)
         self.reminders = ReminderCoordinator(client: client, center: reminderCenter, preferences: preferences,
                                              profile: self.expectedProfile, now: reminderNow)
         #if DEBUG
@@ -436,30 +460,35 @@ public final class WorkspaceModel {
         personalQuarter.reset()
     }
 
-    func openLinkedEntry(_ destination: EntryDestination) async {
-        guard !destination.isPrivate, !switchingDatabase else { return }
+    func openLinkedEntry(_ destination: EntryDestination, scope: SharedSearchScope? = nil) async {
+        guard !destination.isPrivate, !switchingDatabase, matchesSearchScope(scope) else { return }
         navigationEpoch += 1
         let request = navigationEpoch
-        guard await canContinueNavigation(request, busy: { self.inbox.busy }) else { return }
+        guard await canContinueNavigation(request, busy: { self.inbox.busy }), matchesSearchScope(scope) else { return }
         await inbox.reveal(id: destination.id, isPrivate: destination.isPrivate, completed: destination.completed)
-        if navigationEpoch == request && !closing { section = .inbox }
+        if navigationEpoch == request && !closing && matchesSearchScope(scope) { section = .inbox }
     }
 
-    func openLinkedPerson(_ id: UUID) async {
-        await openLinkedDirectory(id, directory: people, section: .people)
+    func openLinkedPerson(_ id: UUID, scope: SharedSearchScope? = nil) async {
+        await openLinkedDirectory(id, directory: people, section: .people, scope: scope)
     }
 
-    func openLinkedProject(_ id: UUID) async {
-        await openLinkedDirectory(id, directory: projects, section: .projects)
+    func openLinkedProject(_ id: UUID, scope: SharedSearchScope? = nil) async {
+        await openLinkedDirectory(id, directory: projects, section: .projects, scope: scope)
     }
 
-    private func openLinkedDirectory(_ id: UUID, directory: DirectoryModel, section: WorkspaceSection) async {
-        guard !switchingDatabase else { return }
+    private func openLinkedDirectory(_ id: UUID, directory: DirectoryModel, section: WorkspaceSection,
+                                     scope: SharedSearchScope?) async {
+        guard !switchingDatabase, matchesSearchScope(scope) else { return }
         navigationEpoch += 1
         let request = navigationEpoch
-        guard await canContinueNavigation(request, busy: { directory.busy }) else { return }
-        await directory.open(id)
-        if navigationEpoch == request && !closing { self.section = section }
+        guard await canContinueNavigation(request, busy: { directory.busy }), matchesSearchScope(scope) else { return }
+        await directory.open(id, clearSelectionOnFailure: scope != nil)
+        if navigationEpoch == request && !closing && matchesSearchScope(scope) { self.section = section }
+    }
+
+    private func matchesSearchScope(_ scope: SharedSearchScope?) -> Bool {
+        scope == nil || scope == sharedSearchScope
     }
 
     private func canContinueNavigation(_ request: Int, busy: () -> Bool) async -> Bool {

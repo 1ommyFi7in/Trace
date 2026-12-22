@@ -1,0 +1,49 @@
+import XCTest
+@testable import TraceKit
+
+final class SharedSearchSnippetTests: XCTestCase {
+    func testMultilineMarkdownBringsLastLineMatchIntoView() {
+        let source = "# Заголовок\n\n> Важное замечание\n\n- [ ] **сверить %_ вручную**"
+        let snippet = SharedSearchSnippet(source, query: "%_")
+        XCTAssertEqual(snippet.match, "%_")
+        XCTAssertTrue(snippet.before.hasPrefix("…"))
+        XCTAssertLessThanOrEqual(snippet.before.count, 16)
+        XCTAssertTrue(snippet.before.hasSuffix("сверить "))
+        XCTAssertEqual(snippet.after, " вручную**")
+        XCTAssertFalse((snippet.before + snippet.match + snippet.after).contains("\n"))
+    }
+
+    func testLongCardTitleAndRoleKeepTheirMatchingTermNearTheBeginning() {
+        let descriptions = [
+            String(repeating: "Название проекта ", count: 15) + "ТРАЕКТОРИЯ",
+            String(repeating: "Ведущий координатор ", count: 15) + "Траектория",
+        ]
+        for value in descriptions {
+            let snippet = SharedSearchSnippet(value, query: "траектория")
+            XCTAssertEqual(snippet.match.lowercased(), "траектория")
+            XCTAssertTrue(snippet.before.hasPrefix("…"))
+            XCTAssertLessThanOrEqual(snippet.before.count, 16)
+            XCTAssertEqual(snippet.after, "")
+        }
+    }
+
+    func testLiteralMatchRunsBeforeSpaceNormalizationAndRetainsEmoji() {
+        let source = "# Сигнал\n\n👩🏽‍💻  %_\r\nВТОРОЙ этап 👩🏽‍💻  %_"
+        let snippet = SharedSearchSnippet(source, query: "👩🏽‍💻  %_\r\nвторой")
+        XCTAssertEqual(snippet.before, "# Сигнал ")
+        XCTAssertEqual(snippet.match, "👩🏽‍💻 %_ ВТОРОЙ")
+        XCTAssertEqual(snippet.after, " этап 👩🏽‍💻 %_")
+        XCTAssertEqual(SharedSearchSnippet(source, query: "👩🏽‍💻 %_").match, "")
+        XCTAssertEqual(SharedSearchSnippet(source, query: "%_").match, "%_")
+    }
+
+    func testNonmatchingTitleIsNormalizedAndElidedVisually() {
+        let source = "Карточка\n\t" + String(repeating: "🚀", count: 150)
+        let snippet = SharedSearchSnippet(source, query: "роль")
+        XCTAssertTrue(snippet.before.hasPrefix("Карточка 🚀"))
+        XCTAssertTrue(snippet.before.hasSuffix("…"))
+        XCTAssertEqual(snippet.before.count, 106)
+        XCTAssertEqual(snippet.match, "")
+        XCTAssertEqual(snippet.after, "")
+    }
+}

@@ -37,6 +37,12 @@ struct EntryDestination: Hashable, Sendable {
         isPrivate = entry.isPrivate
         completed = entry.doneAt != nil
     }
+    init(sharedID: UUID, completed: Bool) {
+        id = sharedID
+        isPrivate = false
+        self.completed = completed
+    }
+
     init(reminder: ReminderOccurrence) {
         id = reminder.payload.entryId
         isPrivate = false
@@ -131,16 +137,25 @@ final class DirectoryModel {
         await loadRelated(append: false)
     }
 
-    func open(_ id: UUID) async {
+    func open(_ id: UUID, clearSelectionOnFailure: Bool = false) async {
         guard !busy else { return }
+        let started = generation
         busy = true
-        defer { busy = false }
+        defer { if started == generation { busy = false } }
         do {
-            selected = try await client.directoryItem(kind, id: id)
+            let item = try await client.directoryItem(kind, id: id)
+            guard started == generation else { return }
+            selected = item
+            error = nil
             tab = tabs[0]
             clearRelated()
             await loadRelated(append: false)
         } catch {
+            guard started == generation else { return }
+            if clearSelectionOnFailure {
+                selected = nil
+                clearRelated()
+            }
             self.error = directoryMessage(error)
         }
     }
@@ -299,22 +314,25 @@ final class DirectoryModel {
 
     private func loadRelated(append: Bool) async {
         guard let selected else { return }
+        let started = generation
         relatedError = nil
         do {
             if tab == .members {
                 let page = try await client.people(.init(includeArchived: true,
                                                         cursor: append ? memberCursor : nil, projectId: selected.id))
+                guard started == generation else { return }
                 if !append { members = [] }
                 members.append(contentsOf: page.items)
                 memberCursor = page.nextCursor
             } else {
                 let page = try await client.relatedEntries(tab.filters(id: selected.id), cursor: append ? relatedCursor : nil)
+                guard started == generation else { return }
                 if !append { linkedEntries = [] }
                 linkedEntries.append(contentsOf: page.items)
                 relatedCursor = page.nextCursor
             }
         } catch {
-            relatedError = directoryMessage(error)
+            if started == generation { relatedError = directoryMessage(error) }
         }
     }
 }

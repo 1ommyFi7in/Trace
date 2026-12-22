@@ -17,6 +17,7 @@ check:
 	python3 tests/test_obsidian_import.py
 	python3 tests/test_obsidian_vault.py
 	python3 tests/test_runner.py
+	python3 tests/test_acceptance_core.py
 db-up db-stop db-status:
 	python3 scripts/db.py $(@:db-%=%) --profile "$$PROFILE"
 backup:

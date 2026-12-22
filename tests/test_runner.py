@@ -40,7 +40,7 @@ class Runner(unittest.TestCase):
                     app=Path(td)/cli
                     app.write_text('#!/bin/bash\nset -eu\nprintf "%s\\n" "$@" > arguments\n')
                     app.chmod(0o700)
-                    env=dict(os.environ,PATH=td+os.pathsep+os.environ['PATH'],ENGINE=cli,MODEL='example-model',TASK='next',COUNT='18')
+                    env=dict(os.environ,PATH=td+os.pathsep+os.environ['PATH'],ENGINE=cli,MODEL='example-model',TASK='next',COUNT='19')
                     r=subprocess.run([sys.executable,'scripts/agent.py','agent'],cwd=repo,env=env,capture_output=True,text=True)
                     self.assertNotEqual(r.returncode,0)
                     self.assertIn('Нет PASS',r.stderr)
@@ -52,7 +52,7 @@ class Runner(unittest.TestCase):
                     self.assertNotIn('После PASS продолжай',args)
                     self.assertFalse((repo/'.agent/01.json').exists())
 
-    def test_release_and_acceptance_order_for_tasks_10_through_18(self):
+    def test_release_and_acceptance_order_for_tasks_10_through_19(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             (repo / 'scripts').mkdir()
@@ -89,10 +89,11 @@ class Runner(unittest.TestCase):
             self.assertIn('OPEN 16-focus-markdown', status)
             self.assertIn('OPEN 17-obsidian-import', status)
             self.assertIn('OPEN 18-adaptive-workspace', status)
+            self.assertIn('OPEN 19-shared-search', status)
             commands = repo / 'commands'
             expected_make = [f'make {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
                                                         'test-swift', 'build', 'release')]
-            for task in range(10, 19):
+            for task in range(10, 20):
                 with self.subTest(task=task):
                     result = subprocess.check_output(
                         driver + ['verify'], cwd=repo, env=dict(env, TASK=str(task)), text=True,
@@ -102,14 +103,14 @@ class Runner(unittest.TestCase):
                         f'acceptance {n:02d}' for n in range(2, task + 1)
                     ])
                     commands.unlink()
-                    if task < 18:
+                    if task < 19:
                         prompt = subprocess.check_output(driver + ['prompt'], cwd=repo, env=env, text=True)
                         self.assertIn(f'make verify TASK={task + 1}', prompt)
             prompt = subprocess.check_output(driver + ['prompt'], cwd=repo, env=env, text=True)
             self.assertIn('Все задачи отмечены PASS', prompt)
-            self.assertIn('make verify TASK=18', prompt)
-            (repo / 'tasks/18-adaptive-workspace.md').rename(repo / 'tasks/19-adaptive-workspace.md')
+            self.assertIn('make verify TASK=19', prompt)
+            (repo / 'tasks/19-shared-search.md').rename(repo / 'tasks/20-shared-search.md')
             invalid = subprocess.run(driver + ['status'], cwd=repo, env=env, capture_output=True, text=True)
             self.assertNotEqual(invalid.returncode, 0)
-            self.assertIn('Ожидались задачи 01–18', invalid.stderr)
+            self.assertIn('Ожидались задачи 01–19', invalid.stderr)
 if __name__=='__main__': unittest.main(verbosity=2)
