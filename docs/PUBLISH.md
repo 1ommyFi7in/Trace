@@ -19,7 +19,7 @@ git ls-remote origin HEAD
 Проверь содержимое релизного коммита. Следующая команда не должна выводить пути к данным.
 
 ```bash
-git ls-tree -r --name-only HEAD | grep -Ei '(^|/)(obsidian|\.obsidian|\.agent|\.local|build|\.build)(/|$)|\.(dump|tracebackup|secret|pem|key|p12)$'
+git ls-tree -r --name-only HEAD | grep -Ei '^obsidian/|(^|/)(\.obsidian|\.agent|\.local|build|\.build)(/|$)|\.(dump|tracebackup|secret|pem|key|p12)$'
 ```
 
 Не добавляй в коммиты настоящие заметки, данные сотрудников, локальные профили, дампы, секреты и содержимое временных каталогов. Публикуй только проверенные изменения исходников и синтетические примеры.

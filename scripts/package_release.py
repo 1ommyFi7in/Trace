@@ -15,6 +15,18 @@ FILES = (
     'docs/MEETING_IMPORT.md',
     'docs/meeting-import.schema.json',
     'examples/meeting.md',
+    'scripts/obsidian_import.py',
+    'scripts/obsidian_vault.py',
+    'scripts/import.sql',
+    'docs/OBSIDIAN_IMPORT.md',
+    'examples/obsidian/NewWork/Встречи/2025-02-01-Пример.md',
+    'examples/obsidian/NewWork/Люди/Участник.md',
+    'examples/obsidian/NewWork/Материалы/Пример.md',
+    'examples/obsidian/NewWork/Материалы/пример.png',
+    'examples/obsidian/NewWork/Проекты/Пример.md',
+    'examples/obsidian/Work/01 Люди/Участник/2025-02-01 1-1 — Участник.md',
+    'examples/obsidian/Work/01 Люди/Участник/Участник.md',
+    'examples/obsidian/Work/Дневник/2025-02-01.md',
     'scripts/automatic_backup.py',
     'scripts/storage_migrations.py',
     'backend/migrations/registry.json',
@@ -52,6 +64,7 @@ README = """# Установка Trace
 
 Для импорта Markdown или текста встречи откройте docs/MEETING_IMPORT.md.
 В examples/meeting.md есть пример входного файла.
+Для переноса хранилища Obsidian см. docs/OBSIDIAN_IMPORT.md.
 """
 
 

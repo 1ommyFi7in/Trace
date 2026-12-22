@@ -14,6 +14,8 @@ check:
 	python3 scripts/check.py
 	python3 tests/test_archive.py
 	python3 tests/test_meeting_import.py
+	python3 tests/test_obsidian_import.py
+	python3 tests/test_obsidian_vault.py
 	python3 tests/test_runner.py
 db-up db-stop db-status:
 	python3 scripts/db.py $(@:db-%=%) --profile "$$PROFILE"

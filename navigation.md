@@ -99,7 +99,7 @@ make check
 | `make run` | Пересобирает выпуск, запускает **личную** базу и открывает Trace |
 | `make test` | Проверяет Python, временную PostgreSQL, Go и Swift |
 | `make status` | Показывает результат проверки билетов, а не состояние базы |
-| `make verify TASK=16` | Полная регрессия в графическом сеансе при наличии PASS 01–15. Пересобирает комплект |
+| `make verify TASK=17` | Полная регрессия в графическом сеансе при наличии PASS 01–16. Пересобирает комплект |
 
 Для знакомства с демоданными используй `make dev` и раздел разработчика в настройках Trace Dev. Для повторного запуска без пересборки выполни `make db-up PROFILE=dev && open "build/debug/Trace Dev.app"`.
 
@@ -127,6 +127,19 @@ make check
 | ⌘, | Открыть отдельное окно настроек |
 | ⌘R | Повторить подключение |
 | ⌘Q | Завершить приложение |
+
+## Перенос заметок из Obsidian
+
+Открой [инструкцию по импорту](docs/OBSIDIAN_IMPORT.md). Для анализа локальной папки без подключения к PostgreSQL можно выполнить
+
+```bash
+python3 scripts/obsidian_import.py --scan --vault ./obsidian \
+  --source-id work-notes --timezone Europe/Moscow \
+  --include-tasks --action-sections-only \
+  --include-attachments --include-orphans --create-catalogs
+```
+
+Для применения потребуется закрыть Trace и проверить предварительный план. Сами заметки в репозиторий не входят.
 
 ## Общие встречи по проектам
 
