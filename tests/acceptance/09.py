@@ -49,7 +49,7 @@ def check_release(root):
     process = subprocess.run([helper], input=frames, capture_output=True, env=env, timeout=8, check=True)
     responses = [json.loads(line) for line in process.stdout.splitlines()]
     require(len(responses) == 5 and responses[0]['result']['profile'] == 'prod'
-            and responses[0]['result']['build'] == '0.2.0'
+            and responses[0]['result']['build'] == (ROOT / 'VERSION').read_text().split()[0]
             and all(item['error']['code'] == 'UNKNOWN_METHOD' for item in responses[1:]),
             'Release содержит команды режима разработки')
     require(not list(home.iterdir()), 'Release попытался создать профиль при закрытых dev-командах')
@@ -241,7 +241,7 @@ def run():
         subprocess.run(['make', 'release'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
                        check=True, timeout=180)
         check_release(root)
-        subprocess.run(['make', 'build'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
+        subprocess.run(['make', 'debug'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
                        check=True, timeout=180)
         debug = ROOT / 'build' / 'debug' / 'Trace Dev.app'
         check_build_symbols(debug, debug / 'Contents/Helpers/trace-core', development=True)

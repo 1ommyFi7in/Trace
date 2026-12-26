@@ -52,6 +52,7 @@ struct MeetingActionDraft: Identifiable, Sendable {
 struct MeetingDraft: Sendable {
     let id = UUID()
     var body = ""
+    var dueAt: Date?
     var isProjectMeeting = false
     var projectId: UUID?
     var otherPeople: Set<UUID> = []
@@ -70,9 +71,10 @@ private struct MeetingHeader: Encodable, Sendable {
     let participants: [UUID]
     let isPrivate: Bool
     let projectId: UUID?
+    let dueAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, body, participants, projectId
+        case id, body, participants, projectId, dueAt
         case isPrivate = "private"
     }
 }
@@ -106,7 +108,7 @@ extension CoreClient {
             "meeting.createWithActions",
             params: MeetingParams(
                 meeting: MeetingHeader(id: draft.id, body: draft.body, participants: ordered, isPrivate: isPrivate,
-                                       projectId: draft.projectId),
+                                       projectId: draft.projectId, dueAt: LinkedEntryCreation.dateString(draft.dueAt)),
                 actions: draft.actions.map { MeetingActionInput(id: $0.id, body: $0.canonicalBody, ownerId: $0.ownerId) }
             )
         )

@@ -16,7 +16,8 @@ public struct QuickEntryView: View {
             TraceSectionHeading("Новая запись", symbol: "square.and.pencil", tint: .indigo)
             TraceMarkdownEditor(text: $draft.draft.body, label: "Текст новой записи",
                                 minHeight: 114, focus: .constant(true),
-                                accessibilityID: "quick-entry-text", placeholder: "Что нужно запомнить?")
+                                accessibilityID: "quick-entry-text", placeholder: "Что нужно запомнить?",
+                                onEscape: close)
                 .id(editorSession)
                 .disabled(draft.saving || draft.awaitingConfirmation)
             if let error = draft.error {
@@ -74,7 +75,8 @@ public struct QuickEntryView: View {
                 .traceAction(primary: true)
                 .controlSize(.large)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!draft.canSave || workspace.isChecking || workspace.transfer.busy || workspace.switchingDatabase)
+                .disabled(!draft.canSave || workspace.isChecking || workspace.transfer.busy
+                          || workspace.switchingDatabase || workspace.importBusy)
                 .accessibilityIdentifier("quick-entry-save")
         }
         .fixedSize()

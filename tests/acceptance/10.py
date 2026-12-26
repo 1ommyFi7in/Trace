@@ -19,6 +19,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+IMPORT_KIT = {
+    'infra/compose.yaml', 'backend/migrations/registry.json', 'backend/migrations/001_init.sql',
+    'scripts/db.py', 'scripts/automatic_backup.py', 'scripts/storage_migrations.py',
+    'scripts/meeting_import.py', 'scripts/obsidian_import.py', 'scripts/obsidian_vault.py',
+    'scripts/import.sql', 'scripts/app_import.py',
+}
 EXPECTED = {
     'README.md', 'infra/compose.yaml', 'scripts/db.py', 'scripts/automatic_backup.py',
     'scripts/meeting_import.py', 'docs/MEETING_IMPORT.md', 'docs/meeting-import.schema.json', 'examples/meeting.md',
@@ -39,7 +45,7 @@ EXPECTED = {
     'Trace.app/Contents/MacOS/Trace', 'Trace.app/Contents/Helpers/trace-core',
     'Trace.app/Contents/_CodeSignature/CodeResources',
     'Trace.app/Contents/Resources/Trace.icns',
-}
+} | {f'Trace.app/Contents/Resources/ImportKit/{name}' for name in IMPORT_KIT}
 
 ui_support = runpy.run_path(str(ROOT / 'tests/acceptance/03.py'))
 require, exited, png = (ui_support[name] for name in ('require', 'child_exited', 'check_png'))
@@ -83,6 +89,8 @@ def check_release_version(app, archive, built_info):
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
     version = info['CFBundleShortVersionString']
     build_number = info['CFBundleVersion']
+    require([version, build_number] == (ROOT / 'VERSION').read_text().split(),
+            'Версия в Info.plist расходится с VERSION')
     require(version == built_info['CFBundleShortVersionString'] and build_number == built_info['CFBundleVersion'],
             'Версии в собранном и распакованном Info.plist расходятся')
     require(archive.name == f'Trace-{version}-{platform.machine()}.zip',
@@ -116,6 +124,11 @@ def unpack_release(root):
     with zipfile.ZipFile(archive) as release:
         entries = release.namelist()
         require(len(entries) == len(EXPECTED) and set(entries) == EXPECTED, 'Лишние или отсутствующие файлы в архиве')
+        for name in IMPORT_KIT:
+            payload = release.read(f'Trace.app/Contents/Resources/ImportKit/{name}')
+            require(payload == (ROOT / name).read_bytes(), f'Встроенный ресурс {name} расходится с исходником')
+            if name != 'scripts/app_import.py':
+                require(payload == release.read(name), f'Встроенный ресурс {name} расходится с внешним')
         for name in entries:
             payload = release.read(name)
             for path in (Path.home(), ROOT):

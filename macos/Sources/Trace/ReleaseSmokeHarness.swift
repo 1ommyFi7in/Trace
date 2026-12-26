@@ -128,6 +128,11 @@ struct ReleaseSmokeHarness {
             NSApplication.shared.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             window.setContentSize(NSSize(width: 1120, height: 740))
+            if fixture.phase == "patch20" {
+                _ = try await wait("patch20_no_database") { model.healthProblem?.code == "DB_UNAVAILABLE" ? true : nil }
+                try await press("overview-open-data", window: window)
+                try await press("Запустить локальную базу", window: window)
+            }
             let _ = try await wait("test_connection") {
                 if case .connected = model.connection { return true }
                 return nil
@@ -203,6 +208,30 @@ struct ReleaseSmokeHarness {
                     )
                     throw error
                 }
+            } else if fixture.phase == "patch20" {
+                do {
+                    snapshot = try await patch20(model: model, window: window, files: files)
+                } catch {
+                    let active = window.attachedSheet ?? NSApp.keyWindow ?? window
+                    try? await capture(window, name: "failed-patch20")
+                    try? accessibilityStrings(active).joined(separator: "\n").write(
+                        to: root.appendingPathComponent("accessibility.txt"), atomically: true, encoding: .utf8
+                    )
+                    if let sheet = window.attachedSheet {
+                        if visibleLabel("import-cancel", window: sheet) != nil {
+                            try? await press("import-cancel", window: sheet)
+                        } else {
+                            try? key("\u{1b}", code: 53, window: sheet)
+                        }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if window.attachedSheet === sheet {
+                            window.endSheet(sheet, returnCode: .cancel)
+                            sheet.orderOut(nil)
+                        }
+                    }
+                    window.makeKeyAndOrderFront(nil)
+                    throw error
+                }
             } else if fixture.phase == "shared-search" {
                 do {
                     snapshot = try await sharedSearch(model: model, window: window)
@@ -227,7 +256,12 @@ struct ReleaseSmokeHarness {
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .prettyPrinted]) {
             try? data.write(to: root.appendingPathComponent("ui-result.json"), options: .atomic)
         }
-        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search"].contains(fixture.phase) {
+        if fixture.phase == "patch20", result["ok"] as? Bool == false {
+            await model.close()
+            // The parent inspects the failed UI report and copies the diagnostics.
+            exit(0)
+        }
+        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20"].contains(fixture.phase) {
             model.commandPalettePresented = false
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet { window.endSheet(sheet) }
@@ -390,7 +424,8 @@ struct ReleaseSmokeHarness {
         var selection: Task<Void, Never>?
     }
 
-    private func pickMenuOption(_ title: String, using marker: String, in window: NSWindow) async throws {
+    private func pickMenuOption(_ title: String, using marker: String, in window: NSWindow,
+                                trailing: Bool = false) async throws {
         let choice = MenuChoice()
         let center = NotificationCenter.default
         let opening = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil,
@@ -423,7 +458,7 @@ struct ReleaseSmokeHarness {
             choice.selection?.cancel()
             choice.menu?.cancelTrackingWithoutAnimation()
         }
-        try await press(marker, window: window)
+        try await press(marker, window: window, trailing: trailing)
         _ = try await wait("menu_option_popup_closed_" + marker) { choice.ended ? true : nil }
         guard choice.performed else { throw ReleaseSmokeModel.Failure.check("menu_option_not_found_" + marker) }
     }
@@ -1076,6 +1111,9 @@ struct ReleaseSmokeHarness {
             }
             return view.subviews.lazy.compactMap(find).first
         }
+        if fixture.phase == "patch20", let frame = window.contentView?.superview {
+            return find(frame)
+        }
         return window.contentView.flatMap(find)
     }
 
@@ -1098,14 +1136,16 @@ struct ReleaseSmokeHarness {
         }
     }
 
-    private func press(_ text: String, window: NSWindow) async throws {
+    private func press(_ text: String, window: NSWindow, trailing: Bool = false) async throws {
         let label = try await wait("native_button_placement:" + text) {
             guard let label = nativeLabel(text, window: window), !label.visibleRect.isEmpty else {
                 return nil as SmokeRenderedLabel?
             }
             return label
         }
-        let location = label.convert(NSPoint(x: label.bounds.midX, y: label.bounds.midY), to: nil)
+        // A Form picker spans the entire row, with its popup at the trailing edge.
+        let x = trailing ? label.bounds.maxX - 14 : label.bounds.midX
+        let location = label.convert(NSPoint(x: x, y: label.bounds.midY), to: nil)
         for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
             guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
                                                 timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1183,7 +1223,7 @@ struct ReleaseSmokeHarness {
 
     private func bitmap(_ window: NSWindow) throws -> NSBitmapImageRep {
         guard let content = window.contentView,
-              let view = ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
+              let view = ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search", "patch20"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
               view.window === window,
               let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw ReleaseSmokeModel.Failure.check("capture")
@@ -1197,7 +1237,7 @@ struct ReleaseSmokeHarness {
     private func capture(_ window: NSWindow, name: String) async throws {
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20"].contains(fixture.phase), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
             image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
         } else {
@@ -1225,7 +1265,7 @@ struct ReleaseSmokeHarness {
         configuration.width = Int(window.frame.width * window.backingScaleFactor)
         configuration.height = Int(window.frame.height * window.backingScaleFactor)
         configuration.showsCursor = false
-        if ["reminders", "focus-markdown", "adaptive-workspace", "shared-search"].contains(fixture.phase) {
+        if ["reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20"].contains(fixture.phase) {
             configuration.includeChildWindows = true
         }
         configuration.ignoreShadowsSingleWindow = true
@@ -1237,6 +1277,206 @@ struct ReleaseSmokeHarness {
 
 @MainActor
 private extension ReleaseSmokeHarness {
+    func patch20(model: WorkspaceModel, window: NSWindow, files: URL) async throws -> [String: String] {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            throw ReleaseSmokeModel.Failure.check("patch20_version")
+        }
+        let day = try String(contentsOf: files.appendingPathComponent("day.txt"), encoding: .utf8)
+        let calendarRow = "calendar-entry:20000000-0000-4000-8000-000000000020"
+        let person = "Марина Волкова"
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try await press("sidebar-overview", window: window)
+        _ = try await wait("patch20_overview") {
+            ReleaseSmokeModel.overviewShowsOnlyPublic(model) ? true : nil
+        }
+        try await patch20Images("overview", model: model, window: window,
+                                labels: ["overview-create", "overview-new-meeting", "overview-import"])
+        try await press("overview-create", window: window)
+        let quick = try await wait("patch20_quick_entry") {
+            NSApp.windows.first {
+                $0.isVisible && $0.title == "Быстрая запись" && $0.isKeyWindow && $0.firstResponder is NSTextView
+            }
+        }
+        try key("\u{1b}", code: 53, window: quick)
+        _ = try await wait("patch20_quick_dismissed") { !quick.isVisible ? true : nil }
+        try await waitForKeySmokeWindow(window, step: "patch20_quick_return")
+        try await press("overview-new-meeting", window: window)
+        try await dismissAdaptiveSheet(window, content: "meeting-time", cancel: "meeting-cancel")
+        try await press("sidebar-overview", window: window)
+        try await pickMenuOption("Импортировать саммари…", using: "overview-import", in: window)
+        try await patch20Wizard(window, title: "Импорт саммари встречи", previewSummary: true)
+        try await press("sidebar-settings", window: window)
+        try await checkRendered(window, step: "patch20_settings", label: "settings-version")
+        try await checkRendered(window, step: "patch20_version", label: "Версия \(version) · сборка \(build)")
+        try await press("sidebar-calendar", window: window)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let selected = formatter.date(from: day),
+              let previous = Calendar.current.date(byAdding: .month, value: -1, to: selected),
+              let following = Calendar.current.date(byAdding: .month, value: 1, to: selected) else {
+            throw ReleaseSmokeModel.Failure.check("patch20_fixture_date")
+        }
+        try await press("calendar-prev", window: window)
+        try await checkRendered(window, step: "patch20_prev", label: "calendar-day:" + formatter.string(from: previous))
+        try await press("calendar-next", window: window)
+        try await checkRendered(window, step: "patch20_next", label: "calendar-day:" + day)
+        try await press("calendar-next", window: window)
+        try await checkRendered(window, step: "patch20_following", label: "calendar-day:" + formatter.string(from: following))
+        try await press("calendar-today", window: window)
+        try await checkRendered(window, step: "patch20_today", label: "calendar-entry:20000000-0000-4000-8000-000000000023")
+        try await press("calendar-day:" + day, window: window)
+        try await patch20Images("calendar", model: model, window: window, labels: [calendarRow, "calendar-new"])
+        let labels = accessibilityStrings(window)
+        guard !labels.contains(where: { $0.contains("TRACE-20-PRIVATE-SYNTHETIC") || $0.hasSuffix("000000000025") }) else {
+            throw ReleaseSmokeModel.Failure.check("patch20_private_meeting")
+        }
+        try await press(calendarRow, window: window)
+        _ = try await wait("patch20_open_entry") {
+            model.section == .inbox && ReleaseSmokeModel.layoutSelection(model) == "Обсуждение прототипа"
+                ? true : nil
+        }
+        try await press("inbox-return-calendar", window: window)
+        try await checkRendered(window, step: "patch20_return", label: calendarRow)
+        try await press("calendar-new", window: window)
+        let sheet = try await wait("patch20_meeting_sheet") { window.attachedSheet }
+        try await checkRendered(sheet, step: "patch20_meeting_time", label: "meeting-time")
+        try await checkRendered(sheet, step: "patch20_meeting_date", label: "meeting-date")
+        let editor = try await wait("patch20_meeting_editor") {
+            findTextEditor(sheet.contentView, text: "")
+        }
+        guard sheet.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("patch20_meeting_focus") }
+        try key("Встреча по календарю", code: 0, window: sheet)
+        _ = try await wait("patch20_meeting_typed") { editor.string == "Встреча по календарю" ? true : nil }
+        try await pickMenuOption(person, using: "meeting-calendar-person", in: sheet, trailing: true)
+        try await press("meeting-save", window: sheet)
+        _ = try await wait("patch20_meeting_saved") { window.attachedSheet == nil && window.isKeyWindow ? true : nil }
+        try await press("sidebar-transfer", window: window)
+        try await patch20Images("transfer", model: model, window: window,
+                                labels: ["Экспорт базы…", "Импорт базы…", "Импорт саммари…", "Импорт из Obsidian…"])
+        try await press("Импорт саммари…", window: window)
+        try await patch20Wizard(window, title: "Импорт саммари встречи")
+        try await press("Импорт из Obsidian…", window: window)
+        try await patch20Wizard(window, title: "Импорт из Obsidian")
+        try await patch20Imports(model: model, files: files)
+        return ["calendar": "months+day+open+return+create", "overview": "capture+meeting+import",
+                "data": "start+export+inspect+summary+obsidian", "imports": "preview+stale+apply+repeat",
+                "settings": "\(version) (\(build))", "layout": "wide+compact+light+dark"]
+    }
+
+    func patch20Images(_ section: String, model: WorkspaceModel, window: NSWindow, labels: [String]) async throws {
+        for label in labels { try await checkRendered(window, step: section, label: label) }
+        for size in ["wide", "compact"] {
+            let width: CGFloat = size == "wide" ? 1120 : 690
+            let height: CGFloat = size == "wide" ? 740 : 500
+            window.setContentSize(NSSize(width: width, height: height))
+            for appearance in [TraceAppearance.light, .dark] {
+                try await adaptiveAppearance(appearance, model: model, window: window)
+                let name = section + "-" + size + "-" + appearance.rawValue
+                try await capture(window, name: name)
+            }
+        }
+        window.setContentSize(NSSize(width: 1120, height: 740))
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
+    var patch20SummarySource: String {
+        "# Обсуждение выпуска\nУчастники: Марина Волкова\n## Поручения\n"
+            + "- Марина: Сверить макеты\n- Я: Подготовить отчёт"
+    }
+
+    func patch20Wizard(_ window: NSWindow, title: String, previewSummary: Bool = false) async throws {
+        let sheet = try await wait("patch20_wizard:" + title) { window.attachedSheet }
+        try await checkRendered(sheet, step: "patch20_wizard_title", label: title)
+        try await checkRendered(sheet, step: "patch20_wizard_preview", label: "Предпросмотр")
+        if title == "Импорт саммари встречи" {
+            try await checkRendered(sheet, step: "patch20_wizard_projects", label: "import-project")
+        }
+        if previewSummary {
+            try await pickMenuOption("Маяк", using: "import-project", in: sheet, trailing: true)
+            let editor = try await wait("patch20_summary_editor") {
+                findTextEditor(sheet.contentView, text: "")
+            }
+            guard sheet.makeFirstResponder(editor) else {
+                throw ReleaseSmokeModel.Failure.check("patch20_summary_focus")
+            }
+            try key(patch20SummarySource, code: 0, window: sheet)
+            _ = try await wait("patch20_summary_source") { editor.string == patch20SummarySource ? true : nil }
+            try await capture(window, name: "summary-wide-light")
+            try await press("Предпросмотр", window: sheet)
+            try await checkRendered(sheet, step: "patch20_summary_preview", label: "import-confirm")
+            try await capture(window, name: "summary-preview-wide-light")
+        } else if title == "Импорт из Obsidian" {
+            try await capture(window, name: "obsidian-wide-light")
+        }
+        try await waitForKeySmokeWindow(sheet, step: "patch20_wizard_focus:" + title)
+        try await press("import-cancel", window: sheet)
+        _ = try await wait("patch20_wizard_close:" + title) { window.attachedSheet == nil ? true : nil }
+        try await waitForKeySmokeWindow(window, step: "patch20_wizard_return:" + title)
+    }
+
+    func patch20Imports(model: WorkspaceModel, files: URL) async throws {
+        guard case .connected(let health) = model.connection, health.profile == "test",
+              let workspace = health.workspace, let database = health.database else {
+            throw ReleaseSmokeModel.Failure.check("patch20_import_scope")
+        }
+        func request(_ fields: [String: Any], expecting status: String) async throws -> [String: Any] {
+            var input = fields
+            input["workspace"] = workspace.uuidString.lowercased()
+            input["database"] = database
+            let payload = try JSONSerialization.data(withJSONObject: input)
+            let response = try await model.runImport(payload)
+            guard let reply = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+                  reply["status"] as? String == status else {
+                throw ReleaseSmokeModel.Failure.check("patch20_import_" + (fields["kind"] as? String ?? "") + "_" + status)
+            }
+            return reply
+        }
+        let projects = try await request(["kind": "projects"], expecting: "preview")
+        guard let list = projects["projects"] as? [[String: String]], let project = list.first,
+              project["title"] == "Маяк", let id = project["id"] else {
+            throw ReleaseSmokeModel.Failure.check("patch20_projects")
+        }
+        let source = patch20SummarySource
+        var summary: [String: Any] = ["kind": "summary", "sourceId": "trace-test-20-summary",
+                                      "project": id, "source": source, "private": false,
+                                      "createMissing": false, "timeZone": "Europe/Moscow"]
+        let preview = try await request(summary, expecting: "preview")
+        guard let fingerprint = preview["fingerprint"] as? String,
+              let lines = preview["lines"] as? [String],
+              lines.contains(where: { $0.contains("Сверить макеты → Марина Волкова") }),
+              lines.contains(where: { $0.contains("Подготовить отчёт → Я") }) else {
+            throw ReleaseSmokeModel.Failure.check("patch20_summary_preview")
+        }
+        summary["fingerprint"] = fingerprint
+        summary["source"] = source.replacingOccurrences(of: "Обсуждение выпуска", with: "Изменённый источник")
+        _ = try await request(summary, expecting: "error")
+        summary["source"] = source
+        _ = try await request(summary, expecting: "applied")
+        summary["fingerprint"] = nil
+        _ = try await request(summary, expecting: "blocked")
+
+        let vault = files.appendingPathComponent("Vault")
+        var obsidian: [String: Any] = ["kind": "obsidian", "sourceId": "trace-test-20-vault",
+                                       "vault": vault.path, "tasks": true, "attachments": true, "catalogs": true]
+        let plan = try await request(obsidian, expecting: "preview")
+        guard let approval = plan["fingerprint"] as? String, let vaultLines = plan["lines"] as? [String],
+              vaultLines.contains(where: { $0.contains("Вложения · новых 1") }) else {
+            throw ReleaseSmokeModel.Failure.check("patch20_vault_preview")
+        }
+        obsidian["fingerprint"] = approval
+        let note = vault.appendingPathComponent("Work/Дневник/2025-02-01.md")
+        let original = try Data(contentsOf: note)
+        try (original + Data("\nИзменённый источник".utf8)).write(to: note)
+        _ = try await request(obsidian, expecting: "error")
+        try original.write(to: note)
+        _ = try await request(obsidian, expecting: "applied")
+        obsidian["fingerprint"] = nil
+        _ = try await request(obsidian, expecting: "blocked")
+    }
+
     func adaptiveWorkspace(model: WorkspaceModel, window: NSWindow) async throws -> [String: String] {
         let original = "Синтетическая запись для проверки адаптивного редактора"
         let updated = "**Синтетический черновик**"

@@ -246,7 +246,7 @@ def transact(cluster, database, workspace, sql, rows, approve):
         return changes, applied
 
 
-def main(argv=None, *, cluster_factory=Cluster):
+def main(argv=None, *, cluster_factory=Cluster, app_scope=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--vault', type=Path, required=True, help='локальный каталог Obsidian')
     parser.add_argument('--scan', action='store_true', help='сводка файлов без обращения к базе')
@@ -304,6 +304,8 @@ def main(argv=None, *, cluster_factory=Cluster):
         schema, workspace = cluster.verify_metadata(database, stderr=subprocess.DEVNULL)
         if schema != SCHEMA:
             raise ImportFailure('Для импорта нужна схема Trace 1.')
+        if app_scope is not None and app_scope != (workspace, database):
+            raise ImportFailure('Рабочая база изменилась. Откройте импорт заново.')
         fingerprint_hash = hashlib.sha256(canonical({
             'version': 1, 'schema': schema, 'profile': args.profile, 'database': database,
             'workspace': workspace, 'endpoint': endpoint, 'source': args.source_id, 'options': options,
@@ -313,11 +315,19 @@ def main(argv=None, *, cluster_factory=Cluster):
         for row in csv_rows(plan):
             fingerprint_hash.update(row)
         fingerprint = fingerprint_hash.hexdigest()
-        if args.apply is not None and args.apply != fingerprint:
+        if app_scope is None and args.apply is not None and args.apply != fingerprint:
             raise ImportFailure('Отпечаток не совпадает с источником или текущей базой. Повторите предпросмотр.')
 
         def approve(changes):
+            nonlocal fingerprint
+            if app_scope is not None:
+                # Bind the GUI approval to the counts returned under the SQL locks.
+                fingerprint = hashlib.sha256(canonical([fingerprint, changes])).hexdigest()
+                if args.apply is not None and args.apply != fingerprint:
+                    raise ImportFailure('Источник или база изменились. Повторите предпросмотр.')
             if args.apply is None or any(counts['conflict'] for counts in changes.values()):
+                return False
+            if app_scope is not None and not any(counts['new'] for counts in changes.values()):
                 return False
             if any(counts['new'] for counts in changes.values()):
                 backup(cluster, args.backup_dir or cluster.home / 'Backups')

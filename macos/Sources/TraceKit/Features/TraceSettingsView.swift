@@ -12,6 +12,15 @@ public struct TraceSettingsView: View {
 
     public var body: some View {
         Form {
+            Section {
+                LabeledContent(model.isDevelopment ? "Trace Dev" : "Trace") {
+                    Text(versionDescription)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("settings-version")
+                        .smokeRenderedLabel("settings-version")
+                        .smokeRenderedLabel(versionDescription)
+                }
+            }
             if returnToOverview {
                 Button("Вернуться в обзор", systemImage: "arrow.left") { model.section = .overview }
                     .traceAction()
@@ -63,6 +72,13 @@ public struct TraceSettingsView: View {
         .scrollContentBackground(.hidden)
         .traceSectionBackground()
         .frame(minWidth: 420, minHeight: 300)
+    }
+
+    private var versionDescription: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        guard let version, let build else { return "Сборка без номера версии" }
+        return "Версия \(version) · сборка \(build)"
     }
 
     private var hotKeySettings: some View {

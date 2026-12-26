@@ -67,7 +67,7 @@ func (s *Service) closePool() {
 
 func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
 	switch request.Method {
-	case "meeting.createWithActions", "meeting.agenda":
+	case "meeting.createWithActions", "meeting.agenda", "meeting.calendar", "meeting.importConflict":
 		return s.meetings(ctx, request)
 	case "quarter.list", "quarter.preview", "quarter.export":
 		return s.quarter(ctx, request)

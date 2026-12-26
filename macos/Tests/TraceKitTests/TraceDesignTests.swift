@@ -2,6 +2,32 @@ import XCTest
 @testable import TraceKit
 
 final class TraceDesignTests: XCTestCase {
+    @MainActor
+    func testDataCommandsRespectProfileAndBlockCompetingNavigation() async {
+        for development in [true, false] {
+            let client = CoreClient(executable: URL(fileURLWithPath: "/usr/bin/false"))
+            let model = WorkspaceModel(client: client, isDevelopment: development, preferences: nil)
+            for action in [WorkspaceDataAction.summary, .obsidian, .exportDatabase, .importDatabase] {
+                model.section = .calendar
+                model.presentDataAction(action)
+                let available = !development || action == .exportDatabase || action == .importDatabase
+                XCTAssertEqual(model.section, available ? .transfer : .calendar)
+                XCTAssertEqual(model.dataAction, available ? action : nil)
+            }
+            model.importBusy = true
+            model.section = .calendar
+            model.presentDataAction(.exportDatabase)
+            XCTAssertEqual(model.section, .transfer)
+            XCTAssertEqual(model.dataAction, .importDatabase)
+            XCTAssertFalse(model.canSwitchDatabase)
+            XCTAssertFalse(model.canRefresh)
+            model.importBusy = false
+            model.section = .calendar
+            XCTAssertNil(model.dataAction)
+            await model.close()
+        }
+    }
+
     func testCommonNavigationContainsEachPublicDestinationOnce() {
         let destinations = WorkspaceSection.commonGroups.flatMap { $0 }
         XCTAssertEqual(Set(destinations), Set(WorkspaceSection.allCases.filter { $0 != .personal }))

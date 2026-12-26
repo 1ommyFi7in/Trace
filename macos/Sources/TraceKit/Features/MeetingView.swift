@@ -3,6 +3,7 @@ import SwiftUI
 enum MeetingDestination: Equatable {
     case person(TracePerson)
     case project(TraceProject)
+    case date(Date)
 }
 
 struct MeetingView: View {
@@ -17,11 +18,14 @@ struct MeetingView: View {
 
     @State private var originalProject: UUID?
     @State private var invitedPerson: TracePerson?
+    @State private var initialDate: Date?
     @State private var confirmDiscard = false
     @State private var pendingActionRemoval: UUID?
 
     private var hasDraft: Bool {
-        !draft.body.isEmpty || draft.projectId != originalProject || !draft.otherPeople.isEmpty || !draft.actions.isEmpty
+        !draft.body.isEmpty || draft.projectId != originalProject || !draft.otherPeople.isEmpty ||
+            !draft.actions.isEmpty || draft.dueAt != initialDate ||
+            (initialDate != nil && (invitedPerson != nil || draft.isProjectMeeting))
     }
 
     private var agendaGroups: [AgendaGroup] {
@@ -61,6 +65,11 @@ struct MeetingView: View {
             openForm(projectMeeting: false, person: person)
         case .project(let project):
             openForm(projectMeeting: true, project: project)
+        case .date(let day):
+            let calendar = Calendar.autoupdatingCurrent
+            let now = calendar.dateComponents([.hour, .minute], from: Date())
+            let date = calendar.date(bySettingHour: now.hour ?? 0, minute: now.minute ?? 0, second: 0, of: day)
+            openForm(projectMeeting: false, date: date ?? day)
         }
     }
 
@@ -169,8 +178,11 @@ struct MeetingView: View {
         if model.person != nil { await model.load() }
     }
 
-    private func openForm(projectMeeting: Bool, project: TraceProject? = nil, person: TracePerson? = nil) {
+    private func openForm(projectMeeting: Bool, project: TraceProject? = nil, person: TracePerson? = nil,
+                          date: Date? = nil) {
         draft = MeetingDraft()
+        initialDate = date
+        draft.dueAt = date
         invitedPerson = person
         pendingActionRemoval = nil
         draft.isProjectMeeting = projectMeeting
@@ -181,13 +193,22 @@ struct MeetingView: View {
         editing = true
     }
 
-    private var canSave: Bool { !saving && model.canCreate(draft, invitedPerson: invitedPerson) }
+    private var canSave: Bool {
+        !saving && (initialDate == nil || draft.isProjectMeeting || invitedPerson != nil) &&
+            model.canCreate(draft, invitedPerson: invitedPerson)
+    }
+
+    private var primaryPerson: TracePerson? {
+        if draft.isProjectMeeting { return nil }
+        if initialDate != nil { return invitedPerson }
+        return invitedPerson ?? model.people.first { $0.id == model.person }
+    }
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text(model.isPrivate ? "Личная встреча" : draft.isProjectMeeting ? "Встреча по проекту" : "Общая встреча 1:1")
                 .font(.title2.weight(.semibold))
-            if let person = invitedPerson ?? model.people.first(where: { $0.id == model.person && !draft.isProjectMeeting }) {
+            if initialDate == nil, let person = primaryPerson {
                 Text(person.name)
                     .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(.secondary)
@@ -195,12 +216,13 @@ struct MeetingView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let date = Binding($draft.dueAt) { calendarOptions(date) }
                     if draft.isProjectMeeting { projectPicker }
-                    TraceMarkdownEditor(text: $draft.body, label: "Итоги встречи", minHeight: 72,
+                    TraceMarkdownEditor(text: $draft.body, label: initialDate == nil ? "Итоги встречи" : "Тема и заметки", minHeight: 72,
                                         accessibilityID: "meeting-body")
                     DisclosureGroup(draft.isProjectMeeting ? "Участники" : "Другие участники", isExpanded: $participantsVisible) {
                         ForEach(formPeople.filter {
-                            (draft.isProjectMeeting || $0.id != (invitedPerson?.id ?? model.person)) && $0.archivedAt == nil
+                            $0.id != primaryPerson?.id && $0.archivedAt == nil
                         }) { person in
                             Toggle(isOn: Binding(
                                 get: { draft.otherPeople.contains(person.id) },
@@ -291,7 +313,47 @@ struct MeetingView: View {
             Button("Удалить действие", role: .destructive) { removeAction(id) }
             Button("Оставить действие", role: .cancel) {}
         }
-        .task { await model.loadFormOptions(includeProjects: draft.isProjectMeeting) }
+        .task(id: draft.isProjectMeeting) { await model.loadFormOptions(includeProjects: draft.isProjectMeeting) }
+    }
+
+    private func calendarOptions(_ date: Binding<Date>) -> some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            HStack {
+                DatePicker("Дата", selection: date, displayedComponents: .date)
+                    .smokeRenderedLabel("meeting-date")
+                DatePicker("Время", selection: date, displayedComponents: .hourAndMinute)
+                    .smokeRenderedLabel("meeting-time")
+            }
+            Picker("Формат", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
+                draft.isProjectMeeting = project
+                draft.projectId = nil
+                invitedPerson = nil
+                participantsVisible = project
+            })) {
+                Text("1:1").tag(false)
+                Text("По проекту").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .smokeRenderedLabel("meeting-kind")
+            if !draft.isProjectMeeting {
+                Picker("Собеседник", selection: Binding(get: { invitedPerson?.id }, set: { id in
+                    invitedPerson = model.people.first { $0.id == id }
+                    if let id { draft.otherPeople.remove(id) }
+                })) {
+                    Text("Выберите человека").tag(UUID?.none)
+                    ForEach(model.people.filter { $0.archivedAt == nil }) { person in
+                        Text(person.pickerLabel(in: formPeople)).tag(Optional(person.id))
+                    }
+                }
+                .smokeRenderedLabel(model.people.isEmpty || model.busy ? "meeting-calendar-loading" : "meeting-calendar-person")
+                if model.peopleCursor != nil {
+                    Button("Загрузить ещё людей") { Task { await model.loadPeople(append: true) } }
+                        .disabled(model.busy)
+                } else if !model.busy && model.people.allSatisfy({ $0.archivedAt != nil }) {
+                    Text("Добавьте участника в разделе «Люди».").foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private func removeAction(_ id: UUID) {

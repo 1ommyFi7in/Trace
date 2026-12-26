@@ -19,6 +19,14 @@ type agendaPage struct {
 }
 
 func (s *Service) meetings(ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+	if request.Method == "meeting.importConflict" {
+		result, err := s.meetingImportConflict(ctx, request.Params)
+		return result, recordsProblem(err), false
+	}
+	if request.Method == "meeting.calendar" {
+		result, err := s.meetingCalendar(ctx, request.Params)
+		return result, recordsProblem(err), false
+	}
 	if request.Method == "meeting.agenda" {
 		result, err := s.agenda(ctx, request.Params)
 		return result, recordsProblem(err), false
@@ -34,6 +42,20 @@ func (s *Service) meetings(ctx context.Context, request rpc.Request) (any, *rpc.
 	return result, recordsProblem(err), false
 }
 
+func (s *Service) meetingImportConflict(ctx context.Context, params fields) (bool, error) {
+	ids, valid := participantIDs(params["ids"])
+	var private, allowReplay *bool
+	if len(params) != 3 || !valid || len(ids) == 0 ||
+		json.Unmarshal(params["private"], &private) != nil || private == nil ||
+		json.Unmarshal(params["allowReplay"], &allowReplay) != nil || allowReplay == nil {
+		return false, store.ErrEntryInvalid
+	}
+	if _, err := s.inspect(ctx); err != nil {
+		return false, err
+	}
+	return store.MeetingImportConflict(ctx, s.pool, ids, *private, *allowReplay)
+}
+
 func parseMeeting(params fields) (store.MeetingEntry, []store.MeetingEntry, error) {
 	var meeting store.MeetingEntry
 	if len(params) != 2 {
@@ -45,7 +67,7 @@ func parseMeeting(params fields) (store.MeetingEntry, []store.MeetingEntry, erro
 	}
 	for key := range header {
 		switch key {
-		case "id", "body", "participants", "projectId", "private":
+		case "id", "body", "participants", "projectId", "private", "dueAt":
 		default:
 			return meeting, nil, store.ErrEntryInvalid
 		}

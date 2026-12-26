@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trace PostgreSQL 17 development and recovery utilities. Python 3.9+."""
 import argparse, contextlib, datetime, fcntl, hashlib, json, os, re, secrets
-import shutil, socket, subprocess, sys, tempfile, zipfile
+import shutil, signal, socket, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 import automatic_backup, storage_migrations
@@ -22,9 +22,14 @@ TABLE_COLUMNS = {
 TABLES = tuple(TABLE_COLUMNS)
 SCHEMA = 1
 PROFILE_PORTS = {'dev': 55432, 'prod': 55433}
+COMPOSE_TIMEOUT = 60
 DATABASE_NAME = re.compile(r'trace_[a-f0-9]{16}')
 UTC_TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|\+00:00)')
 WORKSPACE_ID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+class ComposeTimeout(ValueError):
+    pass
+
 
 def require(condition, msg):
     if not condition:
@@ -131,8 +136,26 @@ class Cluster:
     def compose(self,*args,data=None,stdin=None,stdout=None,stderr=None):
         env = dict(os.environ,TRACE_PORT=str(self.port),TRACE_ADMIN_FILE=str(self.admin))
         cmd = ['docker','compose','--project-name',self.project,'-f',str(ROOT/'infra/compose.yaml'),*args]
-        return subprocess.run(cmd, env=env, input=data, stdin=stdin,
-            stdout=stdout if stdout is not None else subprocess.PIPE,stderr=stderr,check=True).stdout
+        timeout = COMPOSE_TIMEOUT
+        if args[0] == 'up':
+            timeout = 140  # Compose itself waits up to 120 seconds for PostgreSQL.
+        elif args[:4] in (('exec', '-T', 'db', 'pg_dump'), ('exec', '-T', 'db', 'pg_restore')):
+            timeout = 900
+        with subprocess.Popen(cmd, env=env, start_new_session=True,
+                              stdin=subprocess.PIPE if data is not None else stdin,
+                              stdout=stdout if stdout is not None else subprocess.PIPE,
+                              stderr=stderr) as process:
+            try:
+                output, errors = process.communicate(input=data, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Compose plugins can keep the pipes open even after the CLI exits.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                raise ComposeTimeout('Docker Compose не ответил вовремя. Проверьте состояние базы перед повтором.') from None
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, cmd, output=output, stderr=errors)
+            return output
 
     def sql(self, stmt, db='postgres', admin=False, transaction=False, stderr=None):
         args = ['exec','-T','db','psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U',

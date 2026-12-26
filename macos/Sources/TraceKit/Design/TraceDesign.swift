@@ -331,6 +331,7 @@ enum TraceTheme {
         case .overview: .indigo
         case .inbox: .blue
         case .focus: .orange
+        case .calendar: .red
         case .people: .purple
         case .projects: .teal
         case .meetings: .pink

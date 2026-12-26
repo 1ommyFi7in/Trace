@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-debug}
-version=0.2.0
-build_number=3
+metadata=$(python3 scripts/package_release.py --metadata)
+read -r version build_number <<< "$metadata"
 architecture=$(uname -m)
 case "$architecture" in
   arm64) go_arch=arm64 ;;
@@ -35,6 +35,7 @@ if [[ ! -s "$icon_cache/Trace.icns" ]]; then
   mv -f "$stage/Trace.icns" "$icon_cache/Trace.icns"
 fi
 install -m 644 "$icon_cache/Trace.icns" "$contents/Resources/Trace.icns"
+python3 scripts/package_release.py --install-kit "$contents/Resources/ImportKit"
 go_args=(-tags "$go_tags" -mod=readonly -trimpath)
 if [[ "$mode" == release ]]; then
   go_args+=(-buildvcs=false)

@@ -23,6 +23,17 @@ type MeetingResult struct {
 	ActionIDs []string `json:"actionIds"`
 }
 
+// Only report whether the batch may proceed. Never load the stored entry bodies.
+// For CLI retries CreateMeeting still checks the original transaction fingerprint.
+func MeetingImportConflict(ctx context.Context, pool *pgxpool.Pool, ids []string, private, allowReplay bool) (bool, error) {
+	var conflict bool
+	err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM public.entries
+		WHERE id = ANY($1::uuid[]) AND (NOT $2::boolean OR private <> $3::boolean)
+	)`, ids, allowReplay, private).Scan(&conflict)
+	return conflict, err
+}
+
 func CreateMeeting(ctx context.Context, pool *pgxpool.Pool, meeting MeetingEntry, actions []MeetingEntry) (MeetingResult, error) {
 	result := MeetingResult{MeetingID: meeting.ID, ActionIDs: make([]string, 0, len(actions))}
 	for _, action := range actions {

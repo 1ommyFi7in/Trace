@@ -160,6 +160,28 @@ def create_and_private(binary, cluster):
             require(private["private"] and PRIVATE_MARKER in private["body"], "Нарушена видимость личного импорта")
         shared = client.request("entries.list", filters={"projectId": PROJECT})
         require(PRIVATE_MARKER not in json.dumps(shared), "Личное поручение попало в общий проект")
+        for item in [personal["meeting"], *personal["actions"]]:
+            args = dict(ids=[item["id"]], private=False, allowReplay=True)
+            require(client.request("meeting.importConflict", **args) is True,
+                    "Пропущен конфликт скрытого ключа")
+            args.update(private=True)
+            require(client.request("meeting.importConflict", **args) is False,
+                    "Повтор в той же области видимости отклонён")
+            args.update(allowReplay=False)
+            require(client.request("meeting.importConflict", **args) is True,
+                    "Существующая запись пропущена при строгой проверке")
+        for ids in ([], ["invalid"], [personal["meeting"]["id"]] * 2):
+            client.request("meeting.importConflict", ids=ids, private=False, allowReplay=False, error="VALIDATION")
+
+    # The same source key is global even if the other visibility hides the entry.
+    other = "Участники: Марина Новикова"
+    for key, private in [(private_id, False), ("trace-test-14-common", True)]:
+        options = [] if private else ["--create-missing"]
+        source = "Участники: Иван" if private else other
+        blocked = invoke(binary, cluster, source, source_id=key, private=private, extra=options, expected=2)
+        require(blocked["status"] == "blocked" and blocked["fingerprint"] is None,
+                "Ключ встречи занят в другой области видимости")
+    require(count(cluster, "people") == people_before + 2, "Конфликт создал лишнюю карточку")
 
 
 def run():

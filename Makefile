@@ -1,13 +1,15 @@
 SHELL := /bin/bash
-.DEFAULT_GOAL := help
+.DEFAULT_GOAL := release
 PROFILE ?= dev
 ENGINE ?= codex
 TASK ?= next
 COUNT ?= 1
 export PROFILE ENGINE TASK COUNT MODEL FILE OUT
-.PHONY: help doctor check db-up db-stop db-status backup restore rollback test-db test-go test-swift test build dev release run clean status prompt verify agent
+.PHONY: help doctor check db-up db-stop db-status backup restore rollback test-db test-go test-swift test build debug dev release dist version run clean status prompt verify agent
 help:
-	@echo 'make doctor | check | status | prompt | agent | verify | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | build | dev | release | run | clean'
+	@echo 'make [build | release] | version | dist | debug | dev | run | doctor | check | status | prompt | agent | verify | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | clean'
+version:
+	@python3 scripts/package_release.py --version
 doctor:
 	bash scripts/doctor.sh
 check:
@@ -17,6 +19,7 @@ check:
 	python3 tests/test_obsidian_import.py
 	python3 tests/test_obsidian_vault.py
 	python3 tests/test_runner.py
+	python3 tests/test_release.py
 	python3 tests/test_acceptance_core.py
 db-up db-stop db-status:
 	python3 scripts/db.py $(@:db-%=%) --profile "$$PROFILE"
@@ -34,17 +37,20 @@ test-go:
 test-swift:
 	xcrun swift test --package-path macos
 test: check test-db test-go test-swift
-build:
+debug:
 	bash scripts/build.sh debug
+build: release
 release:
 	bash scripts/build.sh release
-dev: build
+dist: release
+	python3 scripts/package_release.py --dist
+dev: debug
 	python3 scripts/db.py up --profile dev
 	open "build/debug/Trace Dev.app"
 run: release
 	python3 scripts/db.py up --profile prod
 	open "build/release/Trace.app"
 clean:
-	rm -rf ./build ./macos/.build
+	rm -rf ./build/debug ./build/smoke ./build/release ./build/icons ./macos/.build
 status prompt verify agent:
 	@python3 scripts/agent.py $@

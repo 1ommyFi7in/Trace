@@ -1,4 +1,5 @@
-import os,sys,unittest,zipfile,tempfile,json,uuid
+import os,sys,unittest,zipfile,tempfile,json,uuid,time,subprocess
+from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from db import pack,unpack,Cluster,atomic,choose_test_port
@@ -29,6 +30,42 @@ class Archive(unittest.TestCase):
                     z.writestr('database.dump',b'x' if case=='sha' else b'' if case=='size' else self.data.read_bytes())
                     if case=='member': z.writestr('../other','x')
                 with self.assertRaises(ValueError): unpack(self.root/'bad',self.root/case)
+
+    def test_compose_failure_preserves_captured_streams(self):
+        cluster = Cluster('test', self.root)
+        fake = self.root / 'docker'
+        fake.write_text(
+            f'#!{sys.executable}\n'
+            'import sys\n'
+            'sys.stdout.buffer.write(b"synthetic output")\n'
+            'sys.stderr.buffer.write(b"synthetic error")\n'
+            'sys.exit(7)\n'
+        )
+        fake.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.root)), self.assertRaises(subprocess.CalledProcessError) as error:
+            cluster.compose('ps', stderr=subprocess.PIPE)
+        self.assertEqual(error.exception.returncode, 7)
+        self.assertEqual(error.exception.stdout, b'synthetic output')
+        self.assertEqual(error.exception.stderr, b'synthetic error')
+
+    def test_compose_timeout_terminates_child_tree(self):
+        cluster = Cluster('test', self.root)
+        fake = self.root / 'docker'
+        marker = self.root / 'child'
+        fake.write_text(
+            f'#!{sys.executable}\n'
+            'import subprocess,sys,time\n'
+            'subprocess.Popen([sys.executable, "-c", "import time;time.sleep(5)"])\n'
+            f'open({str(marker)!r}, "w").close()\n'
+            'time.sleep(5)\n'
+        )
+        fake.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.root)), patch('db.COMPOSE_TIMEOUT', 0.5):
+            start = time.monotonic()
+            with self.assertRaisesRegex(ValueError, 'Проверьте состояние'):
+                cluster.compose('ps')
+            self.assertTrue(marker.exists())
+            self.assertLess(time.monotonic() - start, 3)
 
     def test_profile_safety(self):
         with self.assertRaises(ValueError): Cluster('prod',self.root)

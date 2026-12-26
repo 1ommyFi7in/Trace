@@ -514,20 +514,30 @@ def checked_health(client, profile):
     return state
 
 
+def import_conflict(client, plan, *, allow_replay=False):
+    meeting = plan["meeting"]
+    ids = [meeting["id"], *(action["id"] for action in plan["actions"])]
+    conflict = client.request("meeting.importConflict", ids=ids, private=meeting["private"],
+                              allowReplay=allow_replay)
+    if type(conflict) is not bool:
+        raise ImportError("Ядро вернуло неверный результат проверки ключей.")
+    return conflict
+
+
+def check_preview(client, plan, *, allow_replay=False):
+    if import_conflict(client, plan, allow_replay=allow_replay):
+        plan["status"] = "blocked"
+        plan["fingerprint"] = None
+        plan["issues"].append(dict(line=None, message="Ключ встречи или поручения уже занят."))
+
+
 def apply_plan(client, plan):
     pending = plan["pendingPeople"]
     meeting = plan["meeting"]
     actions = [{key: action[key] for key in ("id", "body", "ownerId", "dueAt") if key in action}
                for action in plan["actions"]]
-    if pending:
-        for item in [meeting, *actions]:
-            try:
-                client.request("entries.get", id=item["id"], private=meeting["private"])
-            except RPCError as exc:
-                if exc.code != "NOT_FOUND":
-                    raise
-            else:
-                raise ImportError("Запись с ключом этого импорта уже существует. Новые люди не созданы.")
+    if pending and import_conflict(client, plan):
+        raise ImportError("Запись с ключом этого импорта уже существует. Новые люди не созданы.")
     try:
         for person in pending:
             try:
@@ -602,9 +612,11 @@ def options(args):
     return aliases, zone, overrides
 
 
-def read_source(path):
+def read_source(path, *, stream=None):
     try:
-        if path == "-":
+        if stream is not None:
+            data = stream.read(MAX_BODY + 4)
+        elif path == "-":
             data = sys.stdin.buffer.read(MAX_BODY + 4)
         else:
             with open(path, "rb") as stream:
@@ -670,6 +682,7 @@ def main(argv=None, *, test_binary=None, test_env=None):
             plan = build_plan(source, args.source_id, args.profile, health, project, people, aliases,
                               args.private, args.create_missing, zone, [value.lower() for value in args.attendee],
                               overrides)
+            check_preview(client, plan, allow_replay=True)
             if args.apply is not None:
                 if args.apply != plan["fingerprint"]:
                     raise ImportError("Отпечаток не совпал или план требует уточнений. Повторите предпросмотр.")

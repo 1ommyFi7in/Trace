@@ -262,8 +262,23 @@ private struct WorkspaceCommands: Commands {
 
     var body: some Commands {
         SidebarCommands()
+        CommandGroup(replacing: .appInfo) {
+            Button(model.isDevelopment ? "О Trace Dev" : "О Trace") {
+                NSApp.orderFrontStandardAboutPanel(nil)
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Новая запись", action: model.openQuickEntry).keyboardShortcut("n")
+        }
+        CommandGroup(after: .saveItem) {
+            Divider()
+            dataAction("Экспортировать базу…", .exportDatabase)
+            dataAction("Импортировать базу…", .importDatabase)
+            if !model.isDevelopment {
+                Divider()
+                dataAction("Импортировать Obsidian…", .obsidian)
+                dataAction("Импортировать саммари…", .summary)
+            }
         }
         CommandGroup(replacing: .saveItem) {
             Button("Сохранить") {
@@ -309,12 +324,23 @@ private struct WorkspaceCommands: Commands {
 
     private func destination(_ section: WorkspaceSection) -> some View {
         Button(section.title) {
-            guard model.canNavigateWorkspace else { return }
-            model.section = section
-            openWindow(id: "workspace")
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            navigate { model.section = section }
         }
         .disabled(!model.canNavigateWorkspace)
+    }
+
+    private func dataAction(_ title: String, _ action: WorkspaceDataAction) -> some View {
+        Button(title) {
+            navigate { model.presentDataAction(action) }
+        }
+        .disabled(!model.canNavigateWorkspace)
+    }
+
+    private func navigate(_ route: () -> Void) {
+        guard model.canNavigateWorkspace else { return }
+        route()
+        openWindow(id: "workspace")
+        NSApplication.shared.activate(ignoringOtherApps: true)
     }
 }
 

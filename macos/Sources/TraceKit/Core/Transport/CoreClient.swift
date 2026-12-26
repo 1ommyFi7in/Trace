@@ -27,6 +27,7 @@ public actor CoreClient {
     private var waitingForBackgroundRead: CheckedContinuation<Void, Never>?
     private var interactiveScheduled = false
     private var awaitingWorkspaceRefresh = false
+    private var importTask: Task<Data, Error>?
 
     public init(executable: URL, arguments: [String] = [], environment: [String: String]? = nil) {
         self.executable = executable
@@ -94,7 +95,7 @@ public actor CoreClient {
             try Task.checkCancellation()
             guard !closed else { throw CoreClientError.closed }
         }
-        guard !requestInProgress, !interactiveScheduled else { throw CoreClientError.busy }
+        guard !requestInProgress, !interactiveScheduled, importTask == nil else { throw CoreClientError.busy }
         if awaitingWorkspaceRefresh && method != "hello" && method != "health" {
             throw CoreClientError.busy
         }
@@ -174,6 +175,75 @@ public actor CoreClient {
 
     func finishWorkspaceRefresh() { awaitingWorkspaceRefresh = false }
 
+    // The converter owns the profile until its process exits. In particular,
+    // the Obsidian transaction needs an exclusive maintenance lock.
+    func runImport(_ request: Data, profile: String) async throws -> Data {
+        guard !closed else { throw CoreClientError.closed }
+        guard !requestInProgress, !interactiveScheduled, !awaitingWorkspaceRefresh,
+              importTask == nil else { throw CoreClientError.busy }
+        let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
+        guard executable.standardizedFileURL == contents.appendingPathComponent("Helpers/trace-core").standardizedFileURL,
+              arguments.isEmpty else { throw CoreClientError.helperUnavailable }
+        let script = contents.appendingPathComponent("Resources/ImportKit/scripts/app_import.py")
+        guard FileManager.default.isReadableFile(atPath: script.path) else {
+            throw CoreClientError.helperUnavailable
+        }
+        let system = ProcessInfo.processInfo.environment
+        var env: [String: String]
+        var args = ["-I", "-B", script.path]
+        #if DEBUG || TRACE_RELEASE_SMOKE
+        guard profile == "test", let environment else { throw CoreClientError.helperUnavailable }
+        env = environment
+        args.append("--test")
+        #else
+        guard profile == "prod", environment == nil, Bundle.main.bundleIdentifier == "local.trace" else {
+            throw CoreClientError.helperUnavailable
+        }
+        env = ["HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory()]
+        #endif
+        let paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+                     "/Applications/Docker.app/Contents/Resources/bin"]
+        env["PATH"] = paths.joined(separator: ":")
+        for key in ["DOCKER_HOST", "DOCKER_CONTEXT"] where env[key] == nil {
+            env[key] = system[key]
+        }
+        guard let python = paths.map({ $0 + "/python3" }).first(where: FileManager.default.isExecutableFile) else {
+            throw CoreClientError.helperUnavailable
+        }
+        let childEnvironment = env
+        let childArguments = args
+        retire(reason: CoreClientError.busy, graceful: true)
+        let task = Task.detached { [retiring] in
+            await retiring?.value
+            let child = try ProcessTransport(executable: URL(fileURLWithPath: python),
+                                             arguments: childArguments, environment: childEnvironment)
+            let diagnostics = Task.detached {
+                while let data = try await child.read(diagnostic: true), !data.isEmpty {}
+            }
+            do {
+                try await child.write(request)
+                try child.input.fileHandleForWriting.close()
+                var response = Data()
+                while let data = try await child.read(), !data.isEmpty {
+                    response.append(data)
+                    guard response.count <= 8 * 1024 * 1024 else { throw CoreClientError.protocolViolation }
+                }
+                await child.stop(graceful: true, maintenance: true)
+                _ = try await diagnostics.value
+                guard child.process.terminationStatus == 0, !response.isEmpty else {
+                    throw CoreClientError.processEnded
+                }
+                return response
+            } catch {
+                await child.stop(graceful: false, maintenance: true)
+                throw error
+            }
+        }
+        importTask = task
+        defer { importTask = nil }
+        return try await task.value
+    }
+
     public func cancelMaintenance() async -> Bool {
         guard let pending, pending.maintenance, let session else { return false }
         do {
@@ -190,6 +260,7 @@ public actor CoreClient {
     // connection is idle. An uncertain in-flight request is never replayed.
     public func close() async {
         closed = true
+        _ = try? await importTask?.value
         let graceful = pending == nil
         retire(reason: CoreClientError.closed, graceful: graceful)
         await retiring?.value

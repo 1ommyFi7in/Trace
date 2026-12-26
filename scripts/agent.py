@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 QUEUE=sorted(Path('tasks').glob('[0-9][0-9]-*.md'))
 STATE=Path('.agent')
-LAST_TASK=19
+LAST_TASK=20
 def demand(ok,msg):
     if not ok: raise SystemExit(msg)
 def num(task): return task.name[:2]
@@ -47,7 +47,7 @@ def verify(t):
     demand(all(passed(p) for p in QUEUE[:n-1]),'Сначала пройди предыдущие задачи')
     cmds=[['make','check'],['make','doctor'],['make','test-db']]
     if n>=2: cmds.append(['make','test-go'])
-    if n>=3: cmds.extend([['make','test-swift'],['make','build']])
+    if n>=3: cmds.extend([['make','test-swift'],['make','debug']])
     if n>=10: cmds.append(['make','release'])
     for i in range(2,n+1):
         script=Path('tests/acceptance')/f'{i:02d}.py'

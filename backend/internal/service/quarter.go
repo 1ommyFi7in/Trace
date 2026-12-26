@@ -165,35 +165,40 @@ func parseQuarter(params fields) (quarterInput, error) {
 		json.Unmarshal(params["quarter"], &input.Quarter) != nil || input.Quarter < 1 || input.Quarter > 4 {
 		return input, store.ErrEntryInvalid
 	}
-	name, ok := stringField(params["timeZone"])
-	if !ok || name == "Local" || !quarterZoneName.MatchString(name) {
-		return input, store.ErrEntryInvalid
-	}
 	private, ok := readPrivate(params)
 	if !ok {
 		return input, store.ErrEntryInvalid
 	}
-	zone, err := time.LoadLocation(name)
+	month := time.Month((input.Quarter-1)*3 + 1)
+	zone, from, until, err := localMonths(input.Year, month, 3, params["timeZone"])
 	if err != nil {
-		return input, store.ErrEntryInvalid
+		return input, err
 	}
 	delete(params, "year")
 	delete(params, "quarter")
 	delete(params, "timeZone")
-	month := time.Month((input.Quarter-1)*3 + 1)
-	first := time.Date(input.Year, month, 1, 0, 0, 0, 0, time.UTC)
-	last := first.AddDate(0, 3, 0)
-	from, err := firstLocalDate(first.Add(-36*time.Hour), first, zone)
-	if err != nil {
-		return input, err
-	}
-	until, err := firstLocalDate(last.Add(-36*time.Hour), last, zone)
-	if err != nil {
-		return input, err
-	}
 	input.Zone = zone
 	input.Filter = store.QuarterFilter{From: from, Until: until, Private: private}
 	return input, nil
+}
+
+func localMonths(year int, month time.Month, count int, rawZone json.RawMessage) (*time.Location, time.Time, time.Time, error) {
+	name, ok := stringField(rawZone)
+	if !ok || name == "Local" || !quarterZoneName.MatchString(name) {
+		return nil, time.Time{}, time.Time{}, store.ErrEntryInvalid
+	}
+	zone, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, time.Time{}, time.Time{}, store.ErrEntryInvalid
+	}
+	first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+	last := first.AddDate(0, count, 0)
+	from, err := firstLocalDate(first.Add(-36*time.Hour), first, zone)
+	if err != nil {
+		return nil, time.Time{}, time.Time{}, err
+	}
+	until, err := firstLocalDate(last.Add(-36*time.Hour), last, zone)
+	return zone, from, until, err
 }
 
 func renderQuarter(q quarterInput, entries []store.Entry) quarterPreview {

@@ -4,47 +4,37 @@ import SwiftUI
 struct OverviewView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.appearsActive) private var appearsActive
 
     let model: WorkspaceModel
     let openEntry: (EntryDestination) -> Void
+    let newMeeting: () -> Void
 
     var body: some View {
         GeometryReader { geometry in
-            let compact = geometry.size.width < 640
+            let compact = geometry.size.width < 640 || geometry.size.height < 520
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? 14 : 18) {
+                VStack(alignment: .leading, spacing: compact ? TraceSpacing.related : TraceSpacing.section) {
                     heading(compact: compact)
                     switch model.connection {
                     case .waiting, .checking:
                         ProgressView("Открываем хранилище…").controlSize(.small)
-                    case .unavailable:
-                        unavailable
+                    case .unavailable(let message):
+                        unavailable(message)
                     case .connected:
-                        VStack(alignment: .leading, spacing: 0) {
-                            priorities(compact: compact)
-                            Rectangle().fill(agendaBorder)
-                                .frame(height: 1)
-                                .padding(.horizontal, Self.panelInset)
-                                .accessibilityHidden(true)
-                            recent(compact: compact)
-                        }
-                        .background(agendaBackground, in: RoundedRectangle(cornerRadius: 19))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 19)
-                                .strokeBorder(agendaBorder)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                        .shadow(color: .black.opacity(scheme == .dark ? 0.13 : 0.045), radius: 12, y: 4)
+                        quickActions
+                        priorities(compact: compact)
+                        Divider()
+                        recent(compact: compact)
                     }
                 }
                 .frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)
-                .padding(.horizontal, compact ? 16 : 24)
-                .padding(.vertical, compact ? 14 : 20)
+                .padding(.horizontal, compact ? 16 : TraceSpacing.page)
+                .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .background(scheme == .dark ? Color(nsColor: .windowBackgroundColor) : .white)
+        .traceReadingBackground()
         .onAppear(perform: refresh)
         .onDisappear { model.overview.hide() }
         .onChange(of: model.overviewDatabase) { _, _ in refresh() }
@@ -64,58 +54,37 @@ struct OverviewView: View {
         }
     }
 
-    private var agendaBackground: Color {
-        if contrast == .increased { return Color(nsColor: .controlBackgroundColor) }
-        return scheme == .dark ? Color(red: 0.115, green: 0.112, blue: 0.144)
-            : Color(red: 0.998, green: 0.995, blue: 0.988)
-    }
-
-    private var agendaBorder: Color {
-        .primary.opacity(contrast == .increased ? 0.35 : 0.10)
-    }
-
     private var indigo: Color {
-        scheme == .dark ? Color(red: 0.72, green: 0.69, blue: 1)
+        if !appearsActive || contrast == .increased { return .primary }
+        return scheme == .dark ? Color(red: 0.72, green: 0.69, blue: 1)
             : Color(red: 0.29, green: 0.23, blue: 0.68)
     }
 
     private var coral: Color {
-        scheme == .dark ? Color(red: 1, green: 0.64, blue: 0.60)
+        if !appearsActive || contrast == .increased { return .primary }
+        return scheme == .dark ? Color(red: 1, green: 0.64, blue: 0.60)
             : Color(red: 0.67, green: 0.23, blue: 0.25)
     }
 
     private func heading(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            TimelineView(.periodic(from: .now, by: 60)) { clock in
-                let zone = model.focus.calendarZone
-                let weekday = Self.calendarParts(clock.date, zone: zone).weekday
-                    .capitalized(with: Locale(identifier: "ru_RU"))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Ваш день")
-                        .font(.system(size: compact ? 35 : 47, weight: .bold, design: .rounded))
-                        .tracking(compact ? -1.1 : -1.8)
-                        .accessibilityAddTraits(.isHeader)
-                        .smokeRenderedLabel("layout-overview-title")
-                    Text("\(weekday), \(Self.calendarDate(clock.date, zone: zone))")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.88))
-                        .smokeRenderedLabel("layout-overview-date")
-                }
+        TimelineView(.periodic(from: .now, by: 60)) { clock in
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Ваш день")
+                    .font(.system(size: compact ? 27 : 36, weight: .bold, design: .rounded))
+                    .accessibilityAddTraits(.isHeader)
+                    .smokeRenderedLabel("layout-overview-title")
+                Text(Self.calendarDate(clock.date, zone: model.focus.calendarZone))
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.94))
+                    .smokeRenderedLabel("layout-overview-date")
             }
-            if model.canExport { newEntry }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, compact ? 20 : 28)
-        .padding(.vertical, compact ? 15 : 19)
+        .padding(.horizontal, compact ? 16 : TraceSpacing.page)
+        .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { OverviewLandscape(night: scheme == .dark) }
-        .clipShape(RoundedRectangle(cornerRadius: 21))
-        .overlay {
-            RoundedRectangle(cornerRadius: 21)
-                .strokeBorder(.white.opacity(contrast == .increased ? 0.52 : 0.13))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     static func calendarParts(_ date: Date, zone: TimeZone) -> (day: String, weekday: String) {
@@ -132,34 +101,47 @@ struct OverviewView: View {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.timeZone = zone
-        formatter.dateStyle = .long
-        return formatter.string(from: date)
+        formatter.dateFormat = "EEEE, d MMMM yyyy"
+        let text = formatter.string(from: date)
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
-    private var newEntry: some View {
-        Button(action: model.openQuickEntry) {
-            HStack(spacing: 7) {
-                Label("Новая запись", systemImage: "square.and.pencil")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("⌘N")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .accessibilityHidden(true)
+    private var quickActions: some View {
+        TraceChoiceRow {
+            Button("Новая запись", systemImage: "square.and.pencil", action: model.openQuickEntry)
+                .traceAction(primary: true)
+                .help("Открыть быстрый ввод (⌘N)")
+                .accessibilityIdentifier("overview-create")
+                .smokeRenderedLabel("overview-create")
+            Button("Новая встреча…", systemImage: "calendar.badge.plus", action: newMeeting)
+                .traceAction()
+                .help("Записать встречу с человеком или по проекту")
+                .accessibilityIdentifier("overview-new-meeting")
+                .smokeRenderedLabel("overview-new-meeting")
+            if model.isDevelopment {
+                Button("Импорт базы…", systemImage: "arrow.down.doc") { model.presentDataAction(.importDatabase) }
+                    .traceAction()
+                    .help("Выбрать резервную копию базы")
+                    .accessibilityIdentifier("overview-import")
+                    .smokeRenderedLabel("overview-import")
+            } else {
+                Menu("Импорт", systemImage: "arrow.down.doc") {
+                    Button("Импортировать саммари…") { model.presentDataAction(.summary) }
+                    Button("Импортировать Obsidian…") { model.presentDataAction(.obsidian) }
+                    Divider()
+                    Button("Импортировать базу…") { model.presentDataAction(.importDatabase) }
+                }
+                .help("Импортировать саммари, заметки Obsidian или копию базы")
+                .accessibilityIdentifier("overview-import")
+                .smokeRenderedLabel("overview-import")
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 3)
         }
-        .traceAction(primary: true)
-        .buttonBorderShape(.capsule)
-        .tint(Color(red: 0.33, green: 0.26, blue: 0.76))
         .controlSize(.large)
-        .help("Новая запись (⌘N)")
-        .smokeRenderedLabel("overview-create")
     }
 
     private func priorities(compact: Bool) -> some View {
         OverviewPanel(title: "Важное сегодня", symbol: "clock.badge.exclamationmark", tint: coral) {
-            sectionLink("Все дела в Фокусе") { model.section = .focus }
+            sectionLink("Открыть Фокус") { model.section = .focus }
         } content: {
             switch model.overview.priorities {
             case .loading:
@@ -168,7 +150,7 @@ struct OverviewView: View {
                 failure(message)
             case .ready(let items):
                 if items.isEmpty {
-                    emptyState("Срочных дел нет", message: "Здесь появятся сроки, просроченные дела и напоминания.")
+                    emptyState("На сегодня дел нет", message: "Назначьте срок или напоминание в записи, чтобы увидеть её здесь.")
                         .smokeRenderedLabel("overview-empty-priorities")
                 } else {
                     ForEach(items) { item in
@@ -193,7 +175,9 @@ struct OverviewView: View {
                 failure(message)
             case .ready(let items):
                 if items.isEmpty {
-                    emptyState("Пока нет записей", message: "Запишите мысль, решение или следующее действие.")
+                    emptyState("Пока нет записей", message: model.isDevelopment
+                               ? "Нажмите ⌘N, чтобы создать первую запись."
+                               : "Нажмите ⌘N, чтобы записать мысль, или импортируйте готовые заметки.")
                         .smokeRenderedLabel("overview-empty-recent")
                 } else {
                     ForEach(items) { entry in
@@ -208,14 +192,15 @@ struct OverviewView: View {
     }
 
     private func entryTint(_ entry: TraceEntry) -> Color {
+        if !appearsActive || contrast == .increased { return .primary }
         switch entry.kind {
         case "waiting", "risk":
-            coral
+            return coral
         case "decision", "goal":
-            scheme == .dark ? Color(red: 0.44, green: 0.86, blue: 0.78)
+            return scheme == .dark ? Color(red: 0.44, green: 0.86, blue: 0.78)
                 : Color(red: 0.08, green: 0.40, blue: 0.36)
         default:
-            indigo
+            return indigo
         }
     }
 
@@ -224,10 +209,9 @@ struct OverviewView: View {
         Button { openEntry(EntryDestination(entry)) } label: {
             HStack(alignment: .center, spacing: Self.iconGap) {
                 Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(tint)
                     .frame(width: Self.iconWidth, height: Self.iconWidth)
-                    .background(tint.opacity(emphasized ? 0.14 : 0.085), in: RoundedRectangle(cornerRadius: 7))
                     .accessibilityHidden(true)
                 if compact {
                     VStack(alignment: .leading, spacing: 3) {
@@ -257,13 +241,13 @@ struct OverviewView: View {
     private func rowTitle(_ entry: TraceEntry) -> some View {
         Text(TraceMarkdown.summary(entry.body))
             .lineLimit(2)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.body.weight(.medium))
             .smokeRenderedLabel("layout-overview-row:" + entry.body)
     }
 
     private func rowSubtitle(_ subtitle: String, tint: Color, emphasized: Bool) -> some View {
         Text(subtitle)
-            .font(.system(size: 11, weight: emphasized ? .semibold : .medium))
+            .font(.callout.weight(emphasized ? .semibold : .regular))
             .monospacedDigit()
             .foregroundStyle(emphasized ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
             .fixedSize(horizontal: false, vertical: true)
@@ -288,14 +272,12 @@ struct OverviewView: View {
         return date.formatted(format)
     }
 
-    fileprivate static let panelInset: CGFloat = 16
-    fileprivate static let iconWidth: CGFloat = 28
-    fileprivate static let iconGap: CGFloat = 10
+    fileprivate static let iconWidth = TraceSpacing.iconRail
+    fileprivate static let iconGap = TraceSpacing.inline
     private static let contentIndent = iconWidth + iconGap
 
     private var rowDivider: some View {
-        Rectangle().fill(agendaBorder)
-            .frame(height: 1)
+        Divider()
             .padding(.leading, Self.contentIndent)
             .accessibilityHidden(true)
     }
@@ -317,9 +299,9 @@ struct OverviewView: View {
 
     private func emptyState(_ title: String, message: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 13, weight: .semibold))
+            Text(title).font(.body.weight(.medium))
             Text(message)
-                .font(.system(size: 12))
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -335,7 +317,7 @@ struct OverviewView: View {
                     .font(.system(size: 9, weight: .bold))
                     .accessibilityHidden(true)
             }
-            .font(.system(size: 11, weight: .semibold))
+            .font(.callout.weight(.medium))
             .foregroundStyle(indigo)
             .padding(.horizontal, 7)
             .padding(.vertical, 5)
@@ -345,31 +327,12 @@ struct OverviewView: View {
         .fixedSize()
     }
 
-    private var unavailable: some View {
+    private func unavailable(_ message: String) -> some View {
         OverviewPanel(title: "Хранилище недоступно", symbol: "externaldrive.badge.exclamationmark", tint: coral) {
             EmptyView()
         } content: {
-            VStack(alignment: .leading, spacing: TraceSpacing.related) {
-                Text("Проверьте, запущены ли Docker и локальная база, затем повторите подключение.")
-                    .fixedSize(horizontal: false, vertical: true)
-                DisclosureGroup("Первый запуск") {
-                    VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-                        Text("1. Откройте Docker и дождитесь его готовности.")
-                        Text(model.isDevelopment
-                             ? "2. В Терминале из папки проекта выполните команду:"
-                             : "2. В Терминале из папки комплекта Trace выполните команду:")
-                        Text(model.isDevelopment ? "make db-up PROFILE=dev" : "python3 scripts/db.py up --profile prod")
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                        Text("3. Вернитесь в Trace и повторите подключение.")
-                    }
-                    .padding(.vertical, TraceSpacing.inline)
-                }
-                Button("Повторить подключение", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
-                    .traceAction(primary: true)
-                    .accessibilityIdentifier("retry-connection")
-            }
-            .padding(.leading, Self.contentIndent)
+            WorkspaceConnectionRecovery(model: model, message: message, dataID: "overview-open-data")
+                .padding(.leading, Self.contentIndent)
         }
         .frame(maxWidth: 650, alignment: .leading)
     }
@@ -391,13 +354,12 @@ private struct OverviewPanel<Action: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: OverviewView.iconGap) {
                 Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(tint)
                     .frame(width: OverviewView.iconWidth, height: OverviewView.iconWidth)
-                    .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .smokeRenderedLabel("layout-overview-heading:" + title)
                     .layoutPriority(1)
@@ -407,8 +369,6 @@ private struct OverviewPanel<Action: View, Content: View>: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, OverviewView.panelInset)
-        .padding(.vertical, 11)
     }
 }
 
@@ -424,13 +384,26 @@ private struct OverviewHoverStyle: ButtonStyle {
         let tint: Color
         @State private var hovering = false
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.colorSchemeContrast) private var contrast
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        #if compiler(>=6.3)
+        @Environment(\.accessibilityShowBorders) private var showBorders
+        #else
+        @Environment(\.accessibilityShowButtonShapes) private var showBorders
+        #endif
+
+        private var highlighted: Bool { configuration.isPressed || (hovering && isEnabled) }
 
         var body: some View {
             configuration.label
                 .background {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(tint.opacity(configuration.isPressed ? 0.19 : hovering && isEnabled ? 0.09 : 0))
-                        .padding(.horizontal, -4)
+                    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    if highlighted {
+                        shape.fill(reduceTransparency ? TraceTheme.paper : tint.opacity(configuration.isPressed ? 0.19 : 0.09))
+                    }
+                    if showBorders || contrast == .increased {
+                        shape.strokeBorder(.primary, lineWidth: highlighted ? 2 : 1)
+                    }
                 }
                 .onHover { hovering = $0 }
         }

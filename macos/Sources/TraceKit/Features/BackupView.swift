@@ -7,12 +7,49 @@ struct BackupView: View {
     @State private var confirmRestore = false
     @State private var confirmRollback = false
     @State private var previous: String?
+    @State private var wizard: WorkspaceDataAction?
+    @State private var launchFailure: String?
 
     private var transfer: TransferModel { model.transfer }
 
     var body: some View {
         Form {
-            TraceSectionHeading("Резервные копии", symbol: "externaldrive.badge.timemachine", tint: .teal)
+            if !model.isDevelopment && model.healthProblem?.code == "DB_UNAVAILABLE" {
+                Section {
+                    Button("Запустить локальную базу", systemImage: "play.circle") {
+                        launchFailure = nil
+                        Task { launchFailure = await model.startLocalDatabase() }
+                    }
+                    .disabled(!model.canSwitchDatabase)
+                    .accessibilityIdentifier("db-start")
+                    .smokeRenderedLabel("Запустить локальную базу")
+                    Text("Для запуска нужны Docker с Compose и Python 3.9+. При первом запуске Trace создаст локальную базу.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let launchFailure {
+                TraceNotice(message: launchFailure, symbol: "exclamationmark.triangle")
+            }
+            if model.importBusy {
+                ProgressView("Операция с локальной базой…")
+            }
+            Section("Резервные копии и перенос") {
+                dataAction("Экспорт базы…", symbol: "square.and.arrow.up", id: "backup-export",
+                           description: "Сохранить полную копию базы с вложениями", action: selectDirectory)
+                    .disabled(!model.canExport || transfer.busy || model.importBusy)
+                dataAction("Импорт базы…", symbol: "square.and.arrow.down", id: "backup-inspect",
+                           description: "Проверить архив и подтвердить смену базы", action: selectArchive)
+                    .disabled(transfer.busy || model.importBusy)
+            }
+            if !model.isDevelopment {
+                Section("Добавить записи в текущую базу") {
+                    dataAction("Импорт саммари…", symbol: "doc.text", id: "import-summary",
+                               description: "Создать встречу и поручения из Markdown") { wizard = .summary }
+                    dataAction("Импорт из Obsidian…", symbol: "folder.badge.plus", id: "import-obsidian",
+                               description: "Перенести заметки из папки Obsidian") { wizard = .obsidian }
+                }
+                .disabled(!model.canExport || !model.canSwitchDatabase)
+            }
             if transfer.busy || transfer.failure != nil || transfer.notice != nil {
                 feedback
             }
@@ -22,24 +59,19 @@ struct BackupView: View {
                     Button("Вернуться к правкам", systemImage: "arrow.left") { model.section = .inbox }
                 }
             }
-            Section {
-
-                Button("Сохранить копию…", systemImage: "arrow.down.to.doc", action: selectDirectory)
-                    .traceAction(primary: true)
-                    .disabled(transfer.busy || !model.canExport)
-                    .accessibilityIdentifier("backup-export")
-                if let date = transfer.lastExportAt {
-                    LabeledContent("Последняя копия") {
-                        Text(date, format: .dateTime.day().month().year().hour().minute())
+            if transfer.lastExportAt != nil || transfer.lastExportURL != nil {
+                Section("Ручная копия") {
+                    if let date = transfer.lastExportAt {
+                        LabeledContent("Последняя копия") {
+                            Text(date, format: .dateTime.day().month().year().hour().minute())
+                        }
+                    }
+                    if let url = transfer.lastExportURL, FileManager.default.fileExists(atPath: url.path) {
+                        Button("Показать копию в Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
                     }
                 }
-                if let url = transfer.lastExportURL, FileManager.default.fileExists(atPath: url.path) {
-                    Button("Показать копию в Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
-                }
-            } header: {
-                Label("Ручная копия", systemImage: "arrow.down.to.doc")
             }
             Section("Автоматические копии") {
                 if let status = transfer.automaticStatus {
@@ -63,14 +95,10 @@ struct BackupView: View {
                     Task { await model.retryAutomaticBackup() }
                 }
                 .traceAction()
-                .disabled(transfer.busy || !model.canExport)
+                .disabled(transfer.busy || !model.canExport || model.importBusy)
             }
-            Section("Восстановить из файла") {
-                Button("Выбрать архив…", systemImage: "folder", action: selectArchive)
-                    .traceAction()
-                    .disabled(transfer.busy)
-                    .accessibilityIdentifier("backup-inspect")
-                if let preview = transfer.preview {
+            if let preview = transfer.preview {
+                Section("Восстановить из файла") {
                     let manifest = preview.inspection.manifest
                     LabeledContent("Источник", value: preview.url.lastPathComponent)
                     LabeledContent("Версия", value: "\(manifest.format) · PostgreSQL \(manifest.pg) · схема \(manifest.schema)")
@@ -119,6 +147,23 @@ struct BackupView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .traceSectionBackground(.teal)
+        .sheet(isPresented: Binding(get: { wizard != nil }, set: { if !$0 { wizard = nil } })) {
+            ImportWizard(model: model, summary: wizard == .summary)
+        }
+        .onChange(of: model.dataAction, initial: true) { _, action in
+            guard let action else { return }
+            model.dataAction = nil
+            guard !transfer.busy, !model.importBusy, wizard == nil else { return }
+            switch action {
+            case .exportDatabase: if model.canExport { selectDirectory() }
+            case .importDatabase: selectArchive()
+            case .obsidian, .summary:
+                if !model.isDevelopment && model.canExport && model.canSwitchDatabase { wizard = action }
+            }
+        }
+        .onChange(of: model.canExport) { _, connected in
+            if connected { launchFailure = nil }
+        }
         .confirmationDialog("Восстановить данные из выбранной копии?", isPresented: $confirmRestore) {
             Button("Восстановить") { Task { await model.restoreBackup() } }
         } message: {
@@ -127,6 +172,32 @@ struct BackupView: View {
         .onChange(of: model.history) { _, history in
             if let previous, !history.contains(previous) { self.previous = nil }
         }
+    }
+
+    private func dataAction(_ title: String, symbol: String, id: String, description: String,
+                            action: @escaping () -> Void) -> some View {
+        let button = Button(action: action) {
+            Label(title, systemImage: symbol)
+                .frame(width: 176)
+        }
+        .traceAction()
+        .help(description)
+        .accessibilityHint(description)
+        .accessibilityIdentifier(id)
+        .smokeRenderedLabel(title)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                Text(description)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 265, alignment: .leading)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                button
+            }
+            button
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var feedback: some View {
