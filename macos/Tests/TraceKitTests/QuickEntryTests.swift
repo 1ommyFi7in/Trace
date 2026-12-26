@@ -4,6 +4,91 @@ import XCTest
 
 final class QuickEntryTests: XCTestCase {
     @MainActor
+    func testTemplateScopeSurvivesBackupAndReconnectUntilDatabaseChanges() async {
+        let script = #"""
+        database=first
+        while IFS= read -r line; do
+            id=$(printf '%s' "$line" | /usr/bin/plutil -extract id raw -o - -) || exit 1
+            method=$(printf '%s' "$line" | /usr/bin/plutil -extract method raw -o - -) || exit 1
+            case "$method" in
+                hello) data='{"protocol":1,"profile":"dev","build":"test"}' ;;
+                health)
+                    data='{"connected":true,"schema":1,"workspace":"00000000-0000-4000-8000-000000000001","profile":"dev","database":"'"$database"'"}'
+                    database=second
+                    ;;
+                backup.auto) data='{"created":false,"count":0,"lastSuccess":null}' ;;
+                entries.list) data='{"items":[]}' ;;
+                *) exit 2 ;;
+            esac
+            printf '{"v":1,"id":"%s","ok":true,"result":%s}\n' "$id" "$data"
+        done
+        """#
+        let client = CoreClient(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script])
+        let model = WorkspaceModel(client: client, isDevelopment: true, preferences: nil)
+        let view = QuickEntryView(workspace: model)
+        await model.refresh()
+        let original = model.lastKnownScope
+        XCTAssertEqual(original?.database, "first")
+        XCTAssertEqual(view.templateScope, original)
+        let backup = Task { await model.transfer.runAutomaticBackup() }
+        let backupDeadline = ContinuousClock.now + .seconds(2)
+        while !model.transfer.busy && ContinuousClock.now < backupDeadline { await Task.yield() }
+        XCTAssertTrue(model.transfer.busy)
+        XCTAssertNil(view.templateScope)
+        XCTAssertEqual(model.lastKnownScope, original)
+        let completed = await backup.value
+        XCTAssertTrue(completed)
+        model.focus.zone = "Europe/Berlin"
+        XCTAssertEqual(view.templateScope, original)
+        XCTAssertEqual(model.lastKnownScope, original)
+        let refresh = Task { await model.refresh() }
+        let refreshDeadline = ContinuousClock.now + .seconds(2)
+        while !model.isChecking && ContinuousClock.now < refreshDeadline { await Task.yield() }
+        XCTAssertNil(view.templateScope)
+        XCTAssertEqual(model.lastKnownScope, original)
+        await refresh.value
+        XCTAssertEqual(model.lastKnownScope?.database, "second")
+        XCTAssertNotEqual(view.templateScope, original)
+        await model.close()
+    }
+
+    @MainActor
+    func testQuickSaveKeepsOpenProjectSheetAndUpdatesEntries() async {
+        let script = #"""
+        while IFS= read -r line; do
+            id=$(printf '%s' "$line" | /usr/bin/plutil -extract id raw -o - -) || exit 1
+            method=$(printf '%s' "$line" | /usr/bin/plutil -extract method raw -o - -) || exit 1
+            case "$method" in
+                entries.create)
+                    uuid=$(printf '%s' "$line" | /usr/bin/plutil -extract params.id raw -o - -) || exit 1
+                    data='{"id":"'"$uuid"'","revision":1}'
+                    ;;
+                entries.list) data='{"items":[]}' ;;
+                *) exit 2 ;;
+            esac
+            printf '{"v":1,"id":"%s","ok":true,"result":%s}\n' "$id" "$data"
+        done
+        """#
+        let client = CoreClient(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script])
+        let model = WorkspaceModel(client: client, isDevelopment: true, preferences: nil)
+        model.section = .projects
+        model.trackWorkspaceSheet(true)
+        model.capture.draft.body = "Запись из быстрого ввода"
+        let saved = await model.saveQuickEntry()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(model.capture.hasDraft)
+        XCTAssertEqual(model.entryChange, 1)
+        XCTAssertEqual(model.section, .projects)
+        model.trackWorkspaceSheet(false)
+        model.capture.draft.body = "Запись без открытой формы"
+        let next = await model.saveQuickEntry()
+        XCTAssertTrue(next)
+        XCTAssertEqual(model.entryChange, 2)
+        XCTAssertEqual(model.section, .inbox)
+        await model.close()
+    }
+
+    @MainActor
     func testDoubleSaveOnlySendsOneRequest() async {
         let api = CaptureFixture(.success)
         let model = QuickEntryModel(api: api)

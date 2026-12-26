@@ -35,6 +35,21 @@ final class TraceDesignTests: XCTestCase {
         XCTAssertEqual(destinations.compactMap { $0.navigationKey }, ["1", "3", "2"])
     }
 
+    func testSidebarKeepsAllRowsVisibleBeforeShowingGroupsAndBrand() {
+        let count = WorkspaceSection.commonGroups.flatMap { $0 }.count + 1
+        for height: CGFloat in [380, 440, 580] {
+            let layout = WorkspaceSidebarLayout(height: height)
+            XCTAssertFalse(layout.showsGroups)
+            XCTAssertFalse(layout.showsBrand)
+            XCTAssertGreaterThanOrEqual(layout.compactRowHeight, 24)
+            XCTAssertLessThanOrEqual(CGFloat(count) * layout.compactRowHeight + 80, height)
+        }
+        XCTAssertEqual(WorkspaceSidebarLayout(height: 440).compactRowHeight, 28)
+        XCTAssertTrue(WorkspaceSidebarLayout(height: 690).showsGroups)
+        XCTAssertTrue(WorkspaceSidebarLayout(height: 740).showsBrand)
+        XCTAssertFalse(WorkspaceSidebarLayout(height: 690, rowCount: count + 2).showsGroups)
+    }
+
     func testCalendarTileUsesWorkdayTimeZone() throws {
         let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-01-01T01:00:00Z"))
         let utc = OverviewView.calendarParts(date, zone: try XCTUnwrap(TimeZone(identifier: "UTC")))

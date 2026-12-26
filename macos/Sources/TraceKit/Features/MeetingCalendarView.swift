@@ -9,6 +9,8 @@ struct MeetingCalendarView: View {
     @State private var expanded = false
     @State private var loaded: [MonthSnapshot] = []
     @State private var retry = 0
+    @State private var export: Export?
+    @State private var exportNotice: String?
     @FocusState private var focusedDay: Date?
 
     private struct Source: Equatable {
@@ -27,6 +29,14 @@ struct MeetingCalendarView: View {
         let request: Request
         let rows: [Date: [CalendarMeeting]]
         let error: String?
+    }
+
+    private struct Export: Identifiable {
+        let id = UUID()
+        let request: Request
+        let selected: Date
+        let day: MeetingCalendarExport
+        let month: MeetingCalendarExport
     }
 
     private var source: Source {
@@ -86,12 +96,30 @@ struct MeetingCalendarView: View {
             }
             .onChange(of: source) { _, newSource in
                 loaded.removeAll { $0.request.source != newSource }
+                export = nil
+                exportNotice = nil
+            }
+            .onChange(of: selected) { _, _ in
+                export = nil
+                exportNotice = nil
             }
             .task(id: next) {
                 if let next, next.source.scope != nil { await load(next) }
             }
         }
         .traceSectionBackground()
+        .sheet(item: $export) { preview in
+            MeetingCalendarExportView(day: preview.day, month: preview.month,
+                                      date: format(preview.selected, "d MMMM yyyy"),
+                                      monthName: format(preview.selected, "LLLL yyyy").capitalized,
+                                      dayFile: format(preview.selected, "yyyy-MM-dd"),
+                                      monthFile: format(preview.selected, "yyyy-MM"),
+                                      isCurrent: {
+                                          preview.request.source == source && preview.selected == selected &&
+                                              !model.importBusy && !model.transfer.busy
+                                      },
+                                      saved: { exportNotice = $0 })
+        }
     }
 
     private func load(_ request: Request) async {
@@ -227,10 +255,28 @@ struct MeetingCalendarView: View {
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
+                Button("Экспорт встреч в iCalendar", systemImage: "square.and.arrow.down") {
+                    guard let current, current.request.source == source, current.request.month == month else { return }
+                    exportNotice = nil
+                    export = Export(request: current.request, selected: selected,
+                                    day: MeetingCalendarExport(rows: current.rows, month: month, day: selected),
+                                    month: MeetingCalendarExport(rows: current.rows, month: month))
+                }
+                .labelStyle(.iconOnly)
+                .traceAction()
+                .help("Экспорт встреч за день или месяц в iCalendar")
+                .disabled(current == nil || current?.error != nil || model.importBusy || model.transfer.busy)
+                .smokeRenderedLabel("calendar-export")
                 Button("Новая встреча", systemImage: "plus") { create(selected) }
                     .traceAction(primary: true)
                     .disabled(source.scope == nil)
                     .smokeRenderedLabel("calendar-new")
+            }
+            if let exportNotice {
+                Text(exportNotice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .smokeRenderedLabel("calendar-export-saved")
             }
             if case .unavailable(let message) = model.connection {
                 WorkspaceConnectionRecovery(model: model, message: message, dataID: "calendar-open-data")

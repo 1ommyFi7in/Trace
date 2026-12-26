@@ -157,6 +157,10 @@ public enum ReleaseSmokeModel {
         model.inbox.selected?.body
     }
 
+    public static func projectSummaryEntry(_ model: WorkspaceModel, id: UUID) -> Bool {
+        model.section == .inbox && model.inbox.selected?.id == id && model.inbox.status == .open
+    }
+
     public static func layoutAttachmentsReady(_ model: WorkspaceModel, filename: String? = nil) -> Bool {
         let inbox = model.inbox
         guard !inbox.busy, let entry = inbox.selected, !inbox.resources.busy, inbox.resources.error == nil else {
@@ -261,6 +265,10 @@ public enum ReleaseSmokeModel {
             throw Failure.check("project_lead")
         }
         await model.projects.open(project.id)
+        try check(model.projects.tab == .summary && model.projects.summary?.projectId == project.id &&
+                  model.projects.summary?.items.contains { $0.id == waiting.id && $0.ownerId == person.id } == true,
+                  "project_summary_waiting")
+        await model.projects.changeTab(.open)
         try check(model.projects.linkedEntries.map(\.id).contains(waiting.id), "project_waiting")
         try await observe("project", sample.waitingBody)
 

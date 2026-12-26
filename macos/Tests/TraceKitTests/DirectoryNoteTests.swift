@@ -47,6 +47,9 @@ final class DirectoryNoteTests: XCTestCase {
                         data='{"items":['"$card"']}'
                         ;;
                     entries.list) data='{"items":[]}' ;;
+                    projects.summary)
+                        [ "$1" = projects ] && [ "$(field params.id)" = "$a" ] || exit 22
+                        data='{"projectId":"'"$a"'","asOf":"2027-01-02T03:04:05Z","openActions":0,"openWaiting":0,"overdue":0,"nextMeeting":null,"items":[]}' ;;
                     *) exit 27 ;;
                 esac
                 printf '{"v":1,"id":"%s","ok":true,"result":%s}\n' "$id" "$data"
@@ -68,6 +71,8 @@ final class DirectoryNoteTests: XCTestCase {
             XCTAssertTrue(second, model.formError ?? "")
             XCTAssertFalse(model.linkedNotePending)
             XCTAssertNil(model.formError)
+            XCTAssertNil(model.relatedError)
+            if kind == .projects { XCTAssertEqual(model.summary?.projectId, card) }
             await client.close()
         }
     }

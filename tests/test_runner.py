@@ -1,6 +1,9 @@
 """Simulate CLI exit statuses, never execute a model or change actual progress."""
 import hashlib,json,os,subprocess,tempfile,shutil,unittest,sys
+import base64
+import runpy
 from pathlib import Path
+from types import SimpleNamespace
 ROOT=Path(__file__).resolve().parents[1]
 class Runner(unittest.TestCase):
     def test_prompt_scope(self):
@@ -11,7 +14,7 @@ class Runner(unittest.TestCase):
             shutil.copytree(ROOT / 'tasks', repo / 'tasks')
             env = os.environ.copy()
             env.pop('TASK', None)
-            for task in (None, 'next', '02', '20', '21', '22'):
+            for task in (None, 'next', '02', '20', '21', '22', '23'):
                 with self.subTest(task=task):
                     if task is not None:
                         env['TASK'] = task
@@ -21,7 +24,7 @@ class Runner(unittest.TestCase):
                     )
                     self.assertIn('«## Точка продолжения»', output)
                     self.assertIn('номер его строки в билете', output)
-                    if task in ('02', '20', '21', '22'):
+                    if task in ('02', '20', '21', '22', '23'):
                         self.assertIn(f'Выполни только задачу {task}.', output)
                         self.assertNotIn('После PASS продолжай', output)
                         if task == '20':
@@ -36,6 +39,10 @@ class Runner(unittest.TestCase):
                             self.assertIn('handoff/21.md', output)
                             self.assertIn('tasks/22-smart-input-security.md', output)
                             self.assertIn('make verify TASK=22', output)
+                        if task == '23':
+                            self.assertIn('handoff/22.md', output)
+                            self.assertIn('tasks/23-project-summary.md', output)
+                            self.assertIn('make verify TASK=23', output)
                     else:
                         self.assertIn('Начни с задачи 01.', output)
                         self.assertIn('После PASS продолжай по AGENTS.md', output)
@@ -64,7 +71,7 @@ class Runner(unittest.TestCase):
                     self.assertNotIn('После PASS продолжай',args)
                     self.assertFalse((repo/'.agent/01.json').exists())
 
-    def test_release_and_acceptance_order_for_tasks_10_through_22(self):
+    def test_release_and_acceptance_order_for_tasks_10_through_23(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             (repo / 'scripts').mkdir()
@@ -105,10 +112,11 @@ class Runner(unittest.TestCase):
             self.assertIn('OPEN 20-macos27-liquid-glass', status)
             self.assertIn('OPEN 21-workspace-design', status)
             self.assertIn('OPEN 22-smart-input-security', status)
+            self.assertIn('OPEN 23-project-summary', status)
             commands = repo / 'commands'
             expected_make = [f'make {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
                                                         'test-swift', 'debug', 'release')]
-            for task in range(10, 23):
+            for task in range(10, 24):
                 with self.subTest(task=task):
                     result = subprocess.check_output(
                         driver + ['verify'], cwd=repo, env=dict(env, TASK=str(task)), text=True,
@@ -118,14 +126,56 @@ class Runner(unittest.TestCase):
                         f'acceptance {n:02d}' for n in range(2, task + 1)
                     ])
                     commands.unlink()
-                    if task < 22:
+                    if task < 23:
                         prompt = subprocess.check_output(driver + ['prompt'], cwd=repo, env=env, text=True)
                         self.assertIn(f'make verify TASK={task + 1}', prompt)
             prompt = subprocess.check_output(driver + ['prompt'], cwd=repo, env=env, text=True)
             self.assertIn('Все задачи отмечены PASS', prompt)
-            self.assertIn('make verify TASK=22', prompt)
-            (repo / 'tasks/22-smart-input-security.md').rename(repo / 'tasks/23-smart-input-security.md')
+            self.assertIn('make verify TASK=23', prompt)
+            (repo / 'tasks/23-project-summary.md').rename(repo / 'tasks/24-project-summary.md')
             invalid = subprocess.run(driver + ['status'], cwd=repo, env=env, capture_output=True, text=True)
             self.assertNotEqual(invalid.returncode, 0)
-            self.assertIn('Ожидались задачи 01–22', invalid.stderr)
+            self.assertIn('Ожидались задачи 01–23', invalid.stderr)
+
+
+class SmokeRunner(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.artifacts = self.root / 'artifacts'
+        self.launch = runpy.run_path(str(ROOT / 'tests/acceptance/10.py'))['launch_smoke']
+        executable = self.root / 'Contents/MacOS/Trace'
+        executable.parent.mkdir(parents=True)
+        executable.write_text("""#!/bin/sh
+set -eu
+cp "$0.json" "$2/ui-result.json"
+cp "$0.png" "$2/failed.png"
+exit 1
+""")
+        executable.chmod(0o700)
+        self.report = executable.with_suffix('.json')
+        self.image = executable.with_suffix('.png')
+        self.image.write_bytes(base64.b64decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+        ))
+
+    def launch_failed_app(self, report):
+        self.report.write_text(json.dumps(report))
+        cluster = SimpleNamespace(home=self.root, port=12345, project='trace_test_000000000001')
+        self.launch(self.root, cluster, self.root, 'work-tools', 'unix:///dev/null', self.artifacts)
+
+    def test_failed_smoke_preserves_report_and_image(self):
+        with self.assertRaisesRegex(AssertionError, 'work-tools: synthetic_failure, код 1'):
+            self.launch_failed_app({'ok': False, 'check': 'synthetic_failure'})
+        target = self.artifacts / 'work-tools'
+        self.assertEqual((target / 'ui-result.json').read_bytes(), self.report.read_bytes())
+        self.assertEqual((target / 'failed.png').read_bytes(), self.image.read_bytes())
+
+    def test_successful_report_cannot_mask_nonzero_exit(self):
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.launch_failed_app({'ok': True, 'profile': 'test', 'snapshot': {}})
+        self.assertEqual(failure.exception.returncode, 1)
+
+
 if __name__=='__main__': unittest.main(verbosity=2)

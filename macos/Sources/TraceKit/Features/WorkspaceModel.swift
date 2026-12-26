@@ -6,12 +6,12 @@ public enum WorkspaceDataAction: Equatable, Sendable {
 }
 
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
-    case overview, inbox, focus, calendar, people, projects, meetings, quarter, personal, transfer, settings
+    case overview, inbox, focus, planner, calendar, people, projects, meetings, quarter, personal, transfer, settings
 
     public var id: Self { self }
 
     public static let commonGroups: [[Self]] = [
-        [.overview, .inbox, .focus, .calendar],
+        [.overview, .inbox, .focus, .planner, .calendar],
         [.meetings, .people, .projects, .quarter],
         [.transfer, .settings],
     ]
@@ -30,6 +30,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .overview: "Обзор"
         case .inbox: "Входящие"
         case .focus: "Фокус"
+        case .planner: "Планировщик"
         case .calendar: "Календарь встреч"
         case .people: "Люди"
         case .projects: "Проекты"
@@ -46,6 +47,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .overview: "Сроки на сегодня и последние записи"
         case .inbox: "Найти, отредактировать или завершить запись"
         case .focus: "Просроченные дела, ожидания и напоминания"
+        case .planner: "Сроки на неделю и нагрузка по ответственным"
         case .calendar: "Найти встречу по дате или записать новую"
         case .meetings: "Договорённости с собеседником и встречи по проектам"
         case .people: "Карточки людей и связанные записи"
@@ -62,6 +64,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .overview: "square.grid.2x2"
         case .inbox: "tray"
         case .focus: "scope"
+        case .planner: "calendar.day.timeline.left"
         case .calendar: "calendar"
         case .people: "person.2"
         case .projects: "folder"
@@ -118,7 +121,7 @@ public final class WorkspaceModel {
     public var section: WorkspaceSection? {
         get { selectedSection }
         set {
-            guard !importBusy, selectedSection != newValue else { return }
+            guard !importBusy, !planner.saving, selectedSection != newValue else { return }
             let oldValue = selectedSection
             selectedSection = newValue
             if section != .transfer { dataAction = nil }
@@ -168,6 +171,7 @@ public final class WorkspaceModel {
     #endif
     let inbox: InboxModel
     let focus: FocusModel
+    let planner: PlannerModel
     let people: DirectoryModel
     let projects: DirectoryModel
     let meetings: MeetingModel
@@ -180,8 +184,7 @@ public final class WorkspaceModel {
     private var presentReminderWindow: (@MainActor () -> Void)?
     private var handlingReminder = false
     private var presentQuickEntry: (@MainActor () -> Void)?
-    private var lastWorkspace: UUID?
-    private var lastDatabase: String?
+    private(set) var lastKnownScope: SharedSearchScope?
     let client: CoreClient
     private let expectedProfile: String
     private let preferences: UserDefaults?
@@ -210,6 +213,7 @@ public final class WorkspaceModel {
         self.client = client
         self.expectedProfile = expectedProfile ?? (isDevelopment ? "dev" : "prod")
         self.focus = FocusModel(client: client, preferences: preferences)
+        self.planner = PlannerModel(client: client)
         self.isDevelopment = isDevelopment
         self.preferences = preferences
         self.inbox = InboxModel(client: client)
@@ -241,7 +245,7 @@ public final class WorkspaceModel {
         reminders.updateTimeZone(focus.calendarZone)
     }
 
-    public var canRefresh: Bool { !closing && !isChecking && !transfer.busy && !importBusy }
+    public var canRefresh: Bool { !closing && !isChecking && !transfer.busy && !importBusy && !planner.saving }
 
     public var isChecking: Bool {
         if case .checking = connection { return true }
@@ -275,17 +279,17 @@ public final class WorkspaceModel {
             }
             guard !closing else { return }
             if health.connected {
-                guard health.schema == 1, health.workspace != nil else {
+                guard health.schema == 1, let workspace = health.workspace else {
                     throw CoreClientError.protocolViolation
                 }
-                if let lastWorkspace, lastWorkspace != health.workspace || lastDatabase != health.database {
+                let scope = SharedSearchScope(workspace: workspace, database: health.database)
+                if let lastKnownScope, lastKnownScope != scope {
                     section = .overview
                     resetWorkspaceCaches(preserveDraft: false)
                     meetingCalendarDate = Date()
                     capture.databaseChanged()
                 }
-                lastWorkspace = health.workspace
-                lastDatabase = health.database
+                lastKnownScope = scope
                 connection = .connected(health)
                 await client.finishWorkspaceRefresh()
                 reminders.setScope(Self.reminderScope(health))
@@ -315,6 +319,7 @@ public final class WorkspaceModel {
         if !preserveDraft || !inbox.hasChanges { inbox.reset() }
         inbox.resources.reset()
         focus.reset()
+        planner.reset()
         people.reset()
         projects.reset()
         meetings.reset()
@@ -388,7 +393,8 @@ public final class WorkspaceModel {
     }
 
     public func handleReminder(_ action: ReminderAction, payload: ReminderPayload) async -> Bool {
-        guard !handlingReminder, !closing, !switchingDatabase, !importBusy, reminders.settings.enabled else { return false }
+        guard !handlingReminder, !closing, !switchingDatabase, !importBusy, !planner.saving,
+              reminders.settings.enabled else { return false }
         handlingReminder = true
         defer { handlingReminder = false }
         if case .waiting = connection { await startIfNeeded() }
@@ -415,6 +421,7 @@ public final class WorkspaceModel {
                 entryChange += 1
                 if section == .inbox { await inbox.refresh() }
                 if section == .focus { await focus.refresh() }
+                if section == .planner { await planner.refresh(scope: sharedSearchScope) }
                 reminders.dismissNotification(payload.identifier)
                 await reminders.reconcile()
                 return true
@@ -457,14 +464,33 @@ public final class WorkspaceModel {
     }
 
     func retryAutomaticBackup() async {
-        guard !closing, canExport, !transfer.busy, !importBusy else { return }
+        guard !closing, canExport, !transfer.busy, !importBusy, !planner.saving else { return }
         lastAutomaticCheck = Date()
         _ = await transfer.runAutomaticBackup()
     }
 
     var canSwitchDatabase: Bool {
         !closing && !isChecking && !transfer.busy && !importBusy && !switchingDatabase
-            && !handlingReminder && !inbox.hasChanges && !capture.saving
+            && !handlingReminder && !inbox.hasChanges && !capture.saving && !planner.saving
+    }
+
+    func applyPlannerChange(_ change: PlannerChange) async {
+        guard section == .planner, !closing, !importBusy, !switchingDatabase,
+              let scope = sharedSearchScope, scope == change.scope else { return }
+        guard !transfer.busy, !capture.saving, !handlingReminder else {
+            planner.reportBusy()
+            return
+        }
+        let draftID = inbox.hasChanges ? inbox.selection : nil
+        guard let result = await planner.apply(change, protecting: draftID), scope == sharedSearchScope else { return }
+        if result.changed > 0 || result.uncertain {
+            entryChange += 1
+            overview.reset()
+            focus.reset()
+            sharedSearch.reset()
+            reminders.requestSync()
+        }
+        await planner.refresh(scope: scope, preservingResult: true)
     }
 
     func restoreBackup() async {
@@ -560,7 +586,7 @@ public final class WorkspaceModel {
     }
 
     func saveQuickEntry() async -> Bool {
-        guard !closing, !transfer.busy, !isChecking, !switchingDatabase, !importBusy else { return false }
+        guard !closing, !transfer.busy, !isChecking, !switchingDatabase, !importBusy, !planner.saving else { return false }
         let previous = capture.appliedSuggestion
         capture.setContext(scope: sharedSearchScope, timeZone: focus.calendarZone.identifier)
         guard previous == capture.appliedSuggestion else { return false }
@@ -570,7 +596,7 @@ public final class WorkspaceModel {
             entryChange += 1
             reminders.requestSync()
         }
-        if !result.isPrivate && !inbox.hasChanges && request == navigationEpoch {
+        if !result.isPrivate && !inbox.hasChanges && request == navigationEpoch && canNavigateWorkspace {
             section = .inbox
             await inbox.reveal(id: result.id, isPrivate: result.isPrivate)
         }
@@ -588,7 +614,8 @@ public final class WorkspaceModel {
     public private(set) var workspaceSheetPresented = false
 
     public var canNavigateWorkspace: Bool {
-        !importBusy && !switchingDatabase && !workspaceSheetPresented && workspaceWindow?.attachedSheet == nil && !commandPalettePresented
+        !importBusy && !switchingDatabase && !planner.saving && !workspaceSheetPresented
+            && workspaceWindow?.attachedSheet == nil && !commandPalettePresented
     }
 
     public func trackWorkspaceSheet(_ isPresented: Bool) {
@@ -618,6 +645,7 @@ public final class WorkspaceModel {
 
     public func close() async {
         closing = true
+        planner.reset()
         resetPersonal()
         overview.reset()
         hotKey.close()

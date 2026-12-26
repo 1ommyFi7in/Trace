@@ -3,6 +3,25 @@ import XCTest
 @testable import TraceKit
 
 final class MeetingProjectTests: XCTestCase {
+    func testPreparedProjectMeetingCanBeScheduledAndCleared() throws {
+        let id = UUID()
+        let body = "# Повестка\n\n- Проверить макеты"
+        var draft = MeetingDraft(body: body, isProjectMeeting: true, projectId: id)
+        let proposed = try XCTUnwrap(focusDate("2026-12-26T10:30:00Z"))
+        XCTAssertNil(draft.dueAt)
+        draft.setScheduled(true, proposed: proposed)
+        XCTAssertEqual(draft.dueAt, proposed)
+        let edited = proposed.addingTimeInterval(3600)
+        draft.dueAt = edited
+        draft.setScheduled(true, proposed: proposed)
+        XCTAssertEqual(draft.dueAt, edited)
+        draft.setScheduled(false, proposed: proposed)
+        XCTAssertNil(draft.dueAt)
+        XCTAssertEqual(draft.projectId, id)
+        XCTAssertEqual(draft.body, body)
+        XCTAssertTrue(draft.actions.isEmpty)
+    }
+
     @MainActor
     func testGroupProjectLoadsPagesAndSendsParticipantsAndAction() async throws {
         let script = #"""
@@ -176,9 +195,9 @@ final class MeetingProjectTests: XCTestCase {
         await client.close()
     }
 
-    func testProjectHistoryIncludesMeetingsOfAnyStatusInPublicScope() {
+    func testProjectHistoryIncludesMeetingsOfAnyStatusInPublicScope() throws {
         let id = UUID()
-        let filters = RelatedSection.meetings.filters(id: id)
+        let filters = try XCTUnwrap(RelatedSection.meetings.filters(id: id))
         XCTAssertEqual(filters.kind, "meeting")
         XCTAssertEqual(filters.projectId, id)
         XCTAssertNil(filters.status)

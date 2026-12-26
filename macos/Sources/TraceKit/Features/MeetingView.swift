@@ -3,7 +3,14 @@ import SwiftUI
 enum MeetingDestination: Equatable {
     case person(TracePerson)
     case project(TraceProject)
+    case prepared(TraceProject, String)
     case date(Date)
+}
+
+extension MeetingDraft {
+    mutating func setScheduled(_ enabled: Bool, proposed: Date) {
+        dueAt = enabled ? (dueAt ?? proposed) : nil
+    }
 }
 
 struct MeetingView: View {
@@ -46,6 +53,9 @@ struct MeetingView: View {
             openForm(projectMeeting: false, person: person)
         case .project(let project):
             openForm(projectMeeting: true, project: project)
+        case .prepared(let project, let text):
+            guard project.archivedAt == nil, project.state == ProjectState.active.rawValue else { return }
+            openForm(projectMeeting: true, project: project, body: text)
         case .date(let day):
             let calendar = Calendar.autoupdatingCurrent
             let now = calendar.dateComponents([.hour, .minute], from: Date())
@@ -160,8 +170,9 @@ struct MeetingView: View {
     }
 
     private func openForm(projectMeeting: Bool, project: TraceProject? = nil, person: TracePerson? = nil,
-                          date: Date? = nil) {
+                          date: Date? = nil, body: String = "") {
         var draft = MeetingDraft()
+        draft.body = body
         draft.dueAt = date
         draft.isProjectMeeting = projectMeeting
         draft.projectId = project?.id
@@ -238,7 +249,17 @@ private struct MeetingEditor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let date = Binding($draft.dueAt) { calendarOptions(date) }
+                    if initialDate != nil, let date = Binding($draft.dueAt) {
+                        calendarOptions(date)
+                    } else if draft.isProjectMeeting {
+                        Toggle("Запланировать", isOn: Binding(
+                            get: { draft.dueAt != nil },
+                            set: { draft.setScheduled($0, proposed: Date().addingTimeInterval(3600)) }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .smokeRenderedLabel("meeting-schedule")
+                        if let date = Binding($draft.dueAt) { dateAndTime(date) }
+                    }
                     if draft.isProjectMeeting { projectPicker }
                     TraceMarkdownEditor(text: $draft.body, label: initialDate == nil ? "Итоги встречи" : "Тема и заметки", minHeight: 72,
                                         accessibilityID: "meeting-body")
@@ -390,18 +411,22 @@ private struct MeetingEditor: View {
         participantsVisible = draft.isProjectMeeting || !draft.otherPeople.isEmpty
     }
 
-    private func calendarOptions(_ date: Binding<Date>) -> some View {
+    private func dateAndTime(_ date: Binding<Date>) -> some View {
         let selection = Binding(get: { date.wrappedValue }, set: {
             date.wrappedValue = $0
             automatic.editedDate = true
         })
-        return VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-            HStack {
-                DatePicker("Дата", selection: selection, displayedComponents: .date)
-                    .smokeRenderedLabel("meeting-date")
-                DatePicker("Время", selection: selection, displayedComponents: .hourAndMinute)
-                    .smokeRenderedLabel("meeting-time")
-            }
+        return HStack {
+            DatePicker("Дата", selection: selection, displayedComponents: .date)
+                .smokeRenderedLabel("meeting-date")
+            DatePicker("Время", selection: selection, displayedComponents: .hourAndMinute)
+                .smokeRenderedLabel("meeting-time")
+        }
+    }
+
+    private func calendarOptions(_ date: Binding<Date>) -> some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            dateAndTime(date)
             Picker("Формат", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
                 automatic.editedFormat = true
                 draft.isProjectMeeting = project

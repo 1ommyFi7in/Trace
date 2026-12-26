@@ -2,12 +2,13 @@ import Foundation
 import Observation
 
 enum RelatedSection: String, CaseIterable, Identifiable {
-    case related, waiting, open, decisions, meetings, members
+    case related, waiting, summary, open, decisions, meetings, members
     var id: Self { self }
     var title: String {
         switch self {
         case .related: "Связанные записи"
         case .waiting: "Ожидания"
+        case .summary: "Сводка"
         case .open: "Открытые вопросы"
         case .decisions: "Решения"
         case .meetings: "Встречи"
@@ -15,14 +16,14 @@ enum RelatedSection: String, CaseIterable, Identifiable {
         }
     }
 
-    func filters(id: UUID) -> EntryFilters {
+    func filters(id: UUID) -> EntryFilters? {
         switch self {
         case .related: .init(personId: id)
         case .waiting: .init(kind: "waiting", status: .open, personId: id)
         case .open: .init(status: .open, projectId: id)
         case .decisions: .init(kind: "decision", projectId: id)
         case .meetings: .init(kind: "meeting", projectId: id)
-        case .members: .init(projectId: id)
+        case .summary, .members: nil
         }
     }
 }
@@ -61,9 +62,11 @@ final class DirectoryModel {
 
     var linkedNotePending: Bool { pendingNote != nil }
     var showArchived = false
-    var tab: RelatedSection
+    private(set) var tab: RelatedSection
     private(set) var items: [DirectoryItem] = []
     private(set) var selected: DirectoryItem?
+    private(set) var summary: ProjectSummary?
+    var materials: ProjectMaterials?
     private(set) var linkedEntries: [TraceEntry] = []
     private(set) var members: [TracePerson] = []
     private(set) var leadOptions: [TracePerson] = []
@@ -79,10 +82,12 @@ final class DirectoryModel {
     init(kind: DirectoryKind, client: CoreClient) {
         self.kind = kind
         self.client = client
-        tab = kind == .people ? .related : .open
+        tab = kind == .people ? .related : .summary
     }
 
-    var tabs: [RelatedSection] { kind == .people ? [.related, .waiting] : [.open, .decisions, .meetings, .members] }
+    var tabs: [RelatedSection] {
+        kind == .people ? [.related, .waiting] : [.summary, .open, .decisions, .meetings, .members]
+    }
 
     func reset() {
         generation += 1
@@ -91,6 +96,7 @@ final class DirectoryModel {
         busy = false
         items = []
         selected = nil
+        tab = tabs[0]
         clearRelated()
         leadOptions = []
         leadCursor = nil
@@ -101,17 +107,22 @@ final class DirectoryModel {
 
     func refresh() async {
         guard !busy else { return }
+        let started = generation
         busy = true
-        defer { busy = false }
+        defer { if started == generation { busy = false } }
         error = nil
+        if tab == .summary { clearRelated() }
         do {
             try await loadDirectory(append: false)
+            guard started == generation else { return }
             if let id = selected?.id {
-                selected = try await client.directoryItem(kind, id: id)
+                let item = try await client.directoryItem(kind, id: id)
+                guard started == generation else { return }
+                selected = item
                 await loadRelated(append: false)
             }
         } catch {
-            self.error = directoryMessage(error)
+            if started == generation { self.error = directoryMessage(error) }
         }
     }
 
@@ -132,8 +143,9 @@ final class DirectoryModel {
         tab = tabs[0]
         clearRelated()
         guard selected != nil else { return }
+        let started = generation
         busy = true
-        defer { busy = false }
+        defer { if started == generation { busy = false } }
         await loadRelated(append: false)
     }
 
@@ -161,11 +173,12 @@ final class DirectoryModel {
     }
 
     func changeTab(_ tab: RelatedSection) async {
-        guard !busy else { return }
+        guard !busy, tabs.contains(tab) else { return }
+        let started = generation
         self.tab = tab
         clearRelated()
         busy = true
-        defer { busy = false }
+        defer { if started == generation { busy = false } }
         await loadRelated(append: false)
     }
 
@@ -193,6 +206,10 @@ final class DirectoryModel {
 
     func prepareForm() { formError = nil }
 
+    func prepareMaterials() {
+        guard !busy, case .project(let project) = selected else { return }
+        materials = ProjectMaterials(project: project, client: client)
+    }
 
     func discardLinkedNote(for cardID: UUID) {
         guard !busy, pendingCardID == cardID else { return }
@@ -232,6 +249,10 @@ final class DirectoryModel {
             }
         }
         guard started == generation, saved.id == (draft.id ?? newID) else { return false }
+        if selected?.id != saved.id {
+            tab = tabs[0]
+            clearRelated()
+        }
         selected = saved
         if let i = items.firstIndex(where: { $0.id == saved.id }) {
             items[i] = saved
@@ -278,26 +299,35 @@ final class DirectoryModel {
     }
     func archive() async {
         guard !busy, let id = selected?.id else { return }
+        let started = generation
         busy = true
-        defer { busy = false }
+        defer { if started == generation { busy = false } }
         do {
-            selected = try await client.directoryItem(kind, id: id, archive: true)
+            let archived = try await client.directoryItem(kind, id: id, archive: true)
+            guard started == generation else { return }
+            selected = archived
             try await loadDirectory(append: false)
         } catch {
-            self.error = directoryMessage(error)
+            if started == generation { self.error = directoryMessage(error) }
+        }
+        if started == generation, selected?.archived == true, tab == .summary {
+            await loadRelated(append: false)
         }
     }
 
     private func loadDirectory(append: Bool) async throws {
+        let started = generation
         let params = DirectoryListParams(includeArchived: showArchived, cursor: append ? cursor : nil)
         switch kind {
         case .people:
             let page = try await client.people(params)
+            guard started == generation else { return }
             cursor = page.nextCursor
             if !append { items = [] }
             items.append(contentsOf: page.items.map(DirectoryItem.person))
         case .projects:
             let page = try await client.projects(params)
+            guard started == generation else { return }
             cursor = page.nextCursor
             if !append { items = [] }
             items.append(contentsOf: page.items.map(DirectoryItem.project))
@@ -305,6 +335,8 @@ final class DirectoryModel {
     }
 
     private func clearRelated() {
+        materials = nil
+        summary = nil
         linkedEntries = []
         members = []
         relatedCursor = nil
@@ -317,15 +349,20 @@ final class DirectoryModel {
         let started = generation
         relatedError = nil
         do {
-            if tab == .members {
+            if tab == .summary {
+                summary = nil
+                let result = try await client.projectSummary(id: selected.id)
+                guard started == generation else { return }
+                summary = result
+            } else if tab == .members {
                 let page = try await client.people(.init(includeArchived: true,
                                                         cursor: append ? memberCursor : nil, projectId: selected.id))
                 guard started == generation else { return }
                 if !append { members = [] }
                 members.append(contentsOf: page.items)
                 memberCursor = page.nextCursor
-            } else {
-                let page = try await client.relatedEntries(tab.filters(id: selected.id), cursor: append ? relatedCursor : nil)
+            } else if let filters = tab.filters(id: selected.id) {
+                let page = try await client.relatedEntries(filters, cursor: append ? relatedCursor : nil)
                 guard started == generation else { return }
                 if !append { linkedEntries = [] }
                 linkedEntries.append(contentsOf: page.items)

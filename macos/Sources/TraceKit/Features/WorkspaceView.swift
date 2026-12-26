@@ -1,6 +1,21 @@
 import AppKit
 import SwiftUI
 
+struct WorkspaceSidebarLayout {
+    let showsGroups: Bool
+    let showsBrand: Bool
+    let compactRowHeight: CGFloat
+
+    init(height: CGFloat, rowCount: Int = WorkspaceSection.allCases.count) {
+        // Native sidebar rows take 40 points, with another 32 per group header.
+        let groupedHeight = CGFloat(rowCount) * 40 + CGFloat(WorkspaceSection.commonGroups.count) * 32 + 64
+        showsGroups = height >= groupedHeight
+        showsBrand = height >= groupedHeight + 60
+        // Allow for the window toolbar and the inset list's top and bottom margins.
+        compactRowHeight = min(28, max(24, floor((height - 80) / CGFloat(rowCount))))
+    }
+}
+
 public struct WorkspaceView: View {
     @Bindable var model: WorkspaceModel
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
@@ -142,6 +157,9 @@ public struct WorkspaceView: View {
                       openEntry: { openLinkedEntry($0) }, openPerson: openPerson, openProject: openProject,
                       openInbox: { model.section = .inbox })
                 .navigationTitle("Фокус")
+        } else if model.section == .planner {
+            PlannerView(workspace: model, openEntry: { openLinkedEntry($0) })
+                .navigationTitle(WorkspaceSection.planner.title)
         } else if model.section == .calendar {
             MeetingCalendarView(model: model, openEntry: { openLinkedEntry($0) },
                                 create: { startMeeting(.date($0)) })
@@ -152,7 +170,8 @@ public struct WorkspaceView: View {
                 .navigationTitle("Люди")
         } else if model.section == .projects {
             DirectoryView(model: model.projects, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
-                          startProjectMeeting: { startMeeting(.project($0)) }, detailReveal: detailReveal)
+                          startProjectMeeting: { startMeeting(.project($0)) },
+                          startPreparedMeeting: { startMeeting(.prepared($0, $1)) }, detailReveal: detailReveal)
                 .navigationTitle("Проекты")
         } else if model.section == .meetings {
             MeetingView(model: model.meetings, scope: model.sharedSearchScope, destination: $meetingDestination,
@@ -242,6 +261,12 @@ public struct WorkspaceView: View {
                                           identifier: "inbox-return") {
                 model.section = .overview
             }
+        case .planner:
+            return InboxView.ReturnAction(title: "В планировщик",
+                                          hint: "Вернуться к срокам. Черновик останется в редакторе.",
+                                          identifier: "inbox-return-planner") {
+                model.section = .planner
+            }
         case .calendar:
             return InboxView.ReturnAction(title: "В календарь",
                                           hint: "Вернуться к выбранной дате. Черновик останется в редакторе.",
@@ -271,39 +296,40 @@ public struct WorkspaceView: View {
     }
 
     @ViewBuilder private func sidebar(height: CGFloat) -> some View {
-        if height < 510 {
-            sidebarList(height: height)
+        let layout = WorkspaceSidebarLayout(height: height)
+        if layout.showsGroups {
+            sidebarList(layout: layout)
+                .listStyle(.sidebar)
+        } else {
+            sidebarList(layout: layout)
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
                 .controlSize(.small)
                 .font(.callout)
-                .environment(\.defaultMinListRowHeight, 28)
+                .environment(\.defaultMinListRowHeight, layout.compactRowHeight)
                 .listRowInsets(EdgeInsets(top: 2, leading: TraceSpacing.inline,
                                           bottom: 2, trailing: TraceSpacing.inline))
-        } else {
-            sidebarList(height: height)
-                .listStyle(.sidebar)
         }
     }
 
-    private func sidebarList(height: CGFloat) -> some View {
+    private func sidebarList(layout: WorkspaceSidebarLayout) -> some View {
         let titles = ["Рабочий день", "Связи и коллекции", "Инструменты"]
         return List(selection: $model.section) {
-            if height >= 610 {
+            if layout.showsBrand {
                 sidebarBrand
                     .selectionDisabled()
                     .listRowBackground(Color.clear)
             }
             ForEach(WorkspaceSection.commonGroups.indices, id: \.self) { index in
-                if height < 510 {
-                    sidebarRows(index)
-                } else {
+                if layout.showsGroups {
                     Section(titles[index]) { sidebarRows(index) }
+                } else {
+                    sidebarRows(index)
                 }
             }
         }
         .tint(nil)
-        .disabled(model.importBusy || model.switchingDatabase)
+        .disabled(model.importBusy || model.switchingDatabase || model.planner.saving)
         .smokeRenderedLabel("workspace-sidebar")
     }
 

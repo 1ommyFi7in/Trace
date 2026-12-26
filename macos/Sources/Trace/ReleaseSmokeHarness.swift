@@ -115,7 +115,7 @@ struct ReleaseSmokeHarness {
         try? String(pid).write(to: root.appendingPathComponent("ui-pid"), atomically: true, encoding: .utf8)
         let result: [String: Any]
         do {
-            if ["macos-layout", "workspace-design", "smart-input"].contains(fixture.phase),
+            if ["macos-layout", "workspace-design", "smart-input", "project-summary", "work-tools"].contains(fixture.phase),
                let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                session["CGSSessionScreenIsLocked"] as? Bool == true {
                 throw ReleaseSmokeModel.Failure.check("macos_session_screen_locked")
@@ -208,6 +208,24 @@ struct ReleaseSmokeHarness {
                     )
                     throw error
                 }
+            } else if fixture.phase == "work-tools" {
+                do {
+                    snapshot = try await workTools(model: model, window: window, files: files)
+                } catch {
+                    let active = NSApp.keyWindow ?? window.attachedSheet ?? window
+                    try? await capture(active, name: "failed-work-tools")
+                    try? accessibilityStrings(active).joined(separator: "\n").write(
+                        to: root.appendingPathComponent("accessibility.txt"), atomically: true, encoding: .utf8
+                    )
+                    throw error
+                }
+            } else if fixture.phase == "project-summary" {
+                do {
+                    snapshot = try await projectSummary(model: model, window: window, files: files)
+                } catch {
+                    try? await capture(window, name: "failed-project-summary")
+                    throw error
+                }
             } else if fixture.phase == "smart-input" {
                 do {
                     snapshot = try await smartInput(model: model, window: window)
@@ -281,12 +299,19 @@ struct ReleaseSmokeHarness {
             // The parent inspects the failed UI report and copies the diagnostics.
             exit(0)
         }
-        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input"].contains(fixture.phase) {
+        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "work-tools"].contains(fixture.phase) {
             model.commandPalettePresented = false
             for window in NSApp.windows {
-                if let sheet = window.attachedSheet { window.endSheet(sheet) }
+                if let sheet = window.attachedSheet {
+                    window.endSheet(sheet, returnCode: .cancel)
+                    if fixture.phase == "work-tools" { sheet.orderOut(nil) }
+                }
             }
             try? await Task.sleep(for: .milliseconds(300))
+        }
+        if fixture.phase == "work-tools", result["ok"] as? Bool == false {
+            await model.close()
+            exit(EXIT_FAILURE)
         }
         NSApplication.shared.terminate(nil)
     }
@@ -1310,7 +1335,7 @@ struct ReleaseSmokeHarness {
     private func capture(_ window: NSWindow, name: String) async throws {
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools"].contains(fixture.phase), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
             image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
         } else {
@@ -1350,6 +1375,296 @@ struct ReleaseSmokeHarness {
 
 @MainActor
 private extension ReleaseSmokeHarness {
+    func workTools(model: WorkspaceModel, window: NSWindow, files: URL) async throws -> [String: String] {
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try await checkProjectMaterials(window, files: files)
+        try await checkPlanner(window, model: model)
+        try await checkQuickTemplate(window, model: model)
+        try await checkCalendarExport(window, files: files)
+        return ["materials": "blockers+report+agenda+edit+preview+meeting",
+                "planner": "week+undated+overdue+workload+move", "template": "append", "calendar": "day+month"]
+    }
+
+    func toolsID(_ index: Int) -> String {
+        String(format: "23000000-0000-4000-8000-%012d", index)
+    }
+
+    func sourceEditor(_ view: NSView?, containing text: String) -> NSTextView? {
+        guard let view else { return nil }
+        if let editor = view as? NSTextView, editor.isEditable, !editor.isFieldEditor, editor.string.contains(text) {
+            return editor
+        }
+        return view.subviews.lazy.compactMap { sourceEditor($0, containing: text) }.first
+    }
+
+    func checkProjectMaterials(_ window: NSWindow, files: URL) async throws {
+        try await press("sidebar-projects", window: window)
+        try await press("directory-row:Атлас", window: window)
+        try await press("project-materials", window: window)
+        let sheet = try await wait("materials_sheet") { window.attachedSheet }
+        try await press("materials-blockers", window: sheet)
+        _ = try await wait("materials_blockers_loaded") {
+            guard self.visibleLabel("materials-row:" + self.toolsID(329), window: sheet) != nil,
+                  self.visibleLabel("materials-row:" + self.toolsID(320), window: sheet) == nil else { return nil as Bool? }
+            return true
+        }
+        try await press("materials-all", window: sheet)
+        _ = try await wait("materials_blocker_selection") { self.visibleLabel("materials-selected:3", window: sheet) }
+        try await press("materials-compose", window: sheet)
+        _ = try await wait("materials_blockers_text") {
+            guard let editor = sourceEditor(sheet.contentView, containing: "## Риски"),
+                  editor.string.contains("Получить смету"), editor.string.contains("Задержка поставки"),
+                  !editor.string.contains("Проверить макеты") else { return nil as NSTextView? }
+            return editor
+        }
+        try await press("materials-report", window: sheet)
+        _ = try await wait("materials_report_ready") { self.visibleLabel("materials-days", window: sheet) }
+        try await press("materials-all", window: sheet)
+        _ = try await wait("materials_report_selection") { self.visibleLabel("materials-selected:8", window: sheet) }
+        try await press("materials-compose", window: sheet)
+        _ = try await wait("materials_report_text") {
+            guard let editor = sourceEditor(sheet.contentView, containing: "# Отчёт за"),
+                  editor.string.contains("Согласовать сценарий"), editor.string.contains("Собрать отзывы"),
+                  !editor.string.contains("TRACE-23-PRIVATE-SYNTHETIC") else { return nil as NSTextView? }
+            return editor
+        }
+        try await press("materials-agenda", window: sheet)
+        _ = try await wait("materials_agenda_ready") { self.visibleLabel("materials-days", window: sheet) == nil ? true : nil }
+        try await press("materials-clear", window: sheet)
+        _ = try await wait("materials_selection_cleared") { self.visibleLabel("materials-selected:0", window: sheet) }
+        try await searchTools("Проверить макеты", marker: "materials-search", in: sheet)
+        _ = try await wait("materials_search") {
+            self.visibleLabel("materials-row:" + self.toolsID(320), window: sheet) != nil &&
+            self.visibleLabel("materials-row:" + self.toolsID(329), window: sheet) == nil ? true : nil
+        }
+        try await press("materials-row:" + toolsID(320), window: sheet)
+        _ = try await wait("materials_agenda_selection") { self.visibleLabel("materials-selected:1", window: sheet) }
+        try await press("materials-compose", window: sheet)
+        let editor = try await wait("materials_agenda_text") {
+            guard let editor = sourceEditor(sheet.contentView, containing: "# Повестка встречи"),
+                  editor.string.contains("Проверить макеты"), editor.string.contains("Анна Орлова"),
+                  !editor.string.contains("Получить смету") else { return nil as NSTextView? }
+            return editor
+        }
+        let addition = "\n\nСверить сроки"
+        let text = editor.string + addition
+        guard sheet.makeFirstResponder(editor), sheet.firstResponder === editor, editor.isEditable, !editor.isFieldEditor
+        else { throw ReleaseSmokeModel.Failure.check("materials_focus") }
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        editor.insertText(addition, replacementRange: editor.selectedRange())
+        _ = try await wait("materials_edit") {
+            sheet.firstResponder === editor && editor.string == text ? true : nil
+        }
+        try await previewMarkdown(id: "project-materials", text: "Сверить сроки", in: sheet)
+        _ = try await wait("materials_preview_heading") {
+            self.visibleLabel("Повестка встречи · Атлас", window: sheet)
+        }
+        let output = files.appendingPathComponent("agenda.md")
+        ProjectMaterialsSmoke.destination = output
+        defer { ProjectMaterialsSmoke.destination = nil }
+        try await press("materials-save", window: sheet)
+        _ = try await wait("materials_export") { (try? String(contentsOf: output, encoding: .utf8)) == text ? true : nil }
+        ProjectMaterialsSmoke.destination = nil
+        try await capture(sheet, name: "materials-light")
+        try await press("materials-meeting", window: sheet)
+        let meeting = try await wait("materials_meeting") {
+            guard let meeting = window.attachedSheet, meeting !== sheet,
+                  self.findTextEditor(meeting.contentView, text: text) != nil else { return nil as NSWindow? }
+            return meeting
+        }
+        let body = try await wait("materials_meeting_text") { self.findTextEditor(meeting.contentView, text: text) }
+        try await press("meeting-schedule", window: meeting)
+        try await checkRendered(meeting, step: "scheduled_project_date", label: "meeting-date")
+        try await checkRendered(meeting, step: "scheduled_project_time", label: "meeting-time")
+        try await press("meeting-schedule", window: meeting)
+        _ = try await wait("meeting_schedule_cleared") { self.visibleLabel("meeting-date", window: meeting) == nil ? true : nil }
+        guard meeting.makeFirstResponder(body), meeting.firstResponder === body, body.isEditable, !body.isFieldEditor
+        else { throw ReleaseSmokeModel.Failure.check("meeting_focus") }
+        try key("a", code: 0, modifiers: .command, window: meeting)
+        try key("\u{7f}", code: 51, window: meeting)
+        _ = try await wait("meeting_cleared") { body.string.isEmpty && meeting.firstResponder === body ? true : nil }
+        try await press("meeting-cancel", window: meeting)
+        _ = try await wait("materials_meeting_closed") { window.attachedSheet == nil && window.isKeyWindow ? true : nil }
+    }
+
+    func searchTools(_ query: String, marker: String, in window: NSWindow) async throws {
+        try await press(marker, window: window)
+        let field = try await wait(marker + "_focus") {
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.isEditable,
+                  editor.string.isEmpty else { return nil as NSTextView? }
+            return editor
+        }
+        try key(query, code: 0, window: window)
+        _ = try await wait(marker + "_value") { field.string == query ? true : nil }
+    }
+
+    func checkPlanner(_ window: NSWindow, model: WorkspaceModel) async throws {
+        try await press("sidebar-planner", window: window)
+        let first = "planner-select:" + toolsID(320)
+        let second = "planner-select:" + toolsID(321)
+        try await searchTools("Атлас", marker: "planner-search", in: window)
+        try await press("planner-undated", window: window)
+        _ = try await wait("planner_undated") {
+            guard self.visibleLabel("planner-select:" + self.toolsID(324), window: window) != nil,
+                  self.visibleLabel("planner-select:" + self.toolsID(100), window: window) == nil else { return nil as Bool? }
+            return true
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        calendar.firstWeekday = 2
+        guard let current = calendar.dateInterval(of: .weekOfYear, for: Date()) else {
+            throw ReleaseSmokeModel.Failure.check("planner_week_interval")
+        }
+        let start = "planner-week-start:\(Int(current.start.timeIntervalSince1970))"
+        let next = "planner-week-start:\(Int(current.end.timeIntervalSince1970))"
+        _ = try await wait("planner_current_week") { self.visibleLabel(start, window: window) }
+        try await press("planner-next", window: window)
+        _ = try await wait("planner_next_week") { self.visibleLabel(next, window: window) }
+        try await press("planner-previous", window: window)
+        _ = try await wait("planner_previous_week") { self.visibleLabel(start, window: window) }
+        try await press("planner-overdue", window: window)
+        _ = try await wait("planner_overdue") {
+            self.visibleLabel(first, window: window) != nil && self.visibleLabel(second, window: window) != nil ? true : nil
+        }
+        try await capture(window, name: "planner-light")
+        try await press("planner-workload", window: window)
+        _ = try await wait("planner_workload") {
+            self.visibleLabel("planner-load:Анна Орлова", window: window) != nil &&
+            self.visibleLabel("planner-load:Илья Ветров", window: window) != nil ? true : nil
+        }
+        try await adaptiveAppearance(.dark, model: model, window: window)
+        try await capture(window, name: "workload-dark")
+        try await press("planner-workload", window: window)
+        _ = try await wait("planner_rows_restored") { self.visibleLabel(first, window: window) }
+        try await press(first, window: window)
+        _ = try await wait("planner_first_selected") { self.visibleLabel("planner-selected:1", window: window) }
+        try await press(second, window: window)
+        _ = try await wait("planner_second_selected") { self.visibleLabel("planner-selected:2", window: window) }
+        try await press("planner-move", window: window)
+        let sheet = try await wait("planner_confirmation") { window.attachedSheet }
+        try await checkRendered(sheet, step: "planner_date", label: "planner-date")
+        for index in [320, 321] {
+            let marker = "planner-confirm-task:" + toolsID(index)
+            _ = try await wait(marker) { self.visibleLabel(marker, window: sheet) }
+        }
+        try await press("planner-confirm", window: sheet)
+        _ = try await wait("planner_batch_move") { self.visibleLabel("planner-result:2:0", window: window) }
+        _ = try await wait("planner_moved") { self.visibleLabel("planner-empty", window: window) }
+    }
+
+    func checkQuickTemplate(_ window: NSWindow, model: WorkspaceModel) async throws {
+        let quick = try await openMarkdownQuickEntry(from: window)
+        let prefix = "Тема встречи"
+        _ = try await wait("template_editor_focus") {
+            guard let editor = quick.firstResponder as? NSTextView, !editor.isFieldEditor, editor.isEditable,
+                  editor.string.isEmpty else { return nil as NSTextView? }
+            return editor
+        }
+        try key(prefix, code: 0, window: quick)
+        _ = try await wait("template_original") { self.findTextEditor(quick.contentView, text: prefix) }
+        try await press("quick-entry-templates", window: quick)
+        let sheet = try await wait("template_library") { quick.attachedSheet }
+        try await press("quick-entry-template-insert", window: sheet)
+        let source = try await wait("template_appended") {
+            guard quick.attachedSheet == nil, let editor = sourceEditor(quick.contentView, containing: "## Встреча 1:1"),
+                  editor.string.hasPrefix(prefix + "\n\n"), !editor.string.contains("{{date}}"),
+                  ReleaseSmokeModel.quickCanSave(model, text: editor.string) else { return nil as String? }
+            return editor.string
+        }
+        try await submitSmartInput(source, in: quick, model: model)
+        try await waitForKeySmokeWindow(window, step: "template_return")
+    }
+
+    func checkCalendarExport(_ window: NSWindow, files: URL) async throws {
+        try await press("sidebar-calendar", window: window)
+        _ = try await wait("calendar_scheduled") { self.visibleLabel("calendar-entry:" + self.toolsID(330), window: window) }
+        defer { CalendarExportSmoke.destination = nil }
+        for period in ["day", "month"] {
+            try await press("calendar-export", window: window)
+            let sheet = try await wait("calendar_export_" + period) { window.attachedSheet }
+            let url = files.appendingPathComponent(period + ".ics")
+            CalendarExportSmoke.destination = url
+            try await press("calendar-export-" + period, window: sheet)
+            _ = try await wait("calendar_saved_" + period) {
+                guard window.attachedSheet == nil, FileManager.default.fileExists(atPath: url.path) else {
+                    return nil as SmokeRenderedLabel?
+                }
+                return self.visibleLabel("calendar-export-saved", window: window)
+            }
+            CalendarExportSmoke.destination = nil
+        }
+        try await capture(window, name: "calendar-export-dark")
+    }
+
+    func projectSummary(model: WorkspaceModel, window: NSWindow, files: URL) async throws -> [String: String] {
+        struct Dates: Decodable {
+            let due: Date
+            let follow: Date
+            let meeting: Date
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let dates = try decoder.decode(Dates.self, from: Data(contentsOf: files.appendingPathComponent("dates.json")))
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "dd.MM.yyyy HH:mm"
+        let taskID = UUID(uuidString: "23000000-0000-4000-8000-000000000320")!
+        let meetingID = UUID(uuidString: "23000000-0000-4000-8000-000000000325")!
+        let task = "project-summary-item:" + taskID.uuidString
+        let meeting = "project-summary-meeting:" + meetingID.uuidString
+        let labels = [
+            "project-summary-action-count:3", "project-summary-waiting-count:2",
+            "project-summary-overdue-count:2", "project-summary-owner:Анна Орлова",
+            "project-summary-due:" + formatter.string(from: dates.due),
+            "project-summary-follow-up:" + formatter.string(from: dates.follow),
+            "project-summary-at:" + formatter.string(from: dates.meeting), task, meeting,
+        ]
+        try await adaptiveAppearance(.light, model: model, window: window)
+        try await press("sidebar-projects", window: window)
+        try await press("directory-row:Атлас", window: window)
+        for label in labels {
+            try await checkRendered(window, step: label, label: label)
+        }
+        try await press("directory-row:Маяк", window: window)
+        _ = try await wait("project_summary_empty") {
+            guard self.visibleLabel("project-summary-empty", window: window) != nil,
+                  self.visibleLabel("project-summary-no-meeting", window: window) != nil,
+                  self.visibleLabel("project-summary-action-count:0", window: window) != nil,
+                  self.visibleLabel(task, window: window) == nil, self.visibleLabel(meeting, window: window) == nil else {
+                return nil as Bool?
+            }
+            return true
+        }
+        try await press("directory-row:Атлас", window: window)
+        try await checkRendered(window, step: "project_summary_again", label: task)
+        try await capture(window, name: "summary-wide-light")
+        try await openSummaryRecord(task, id: taskID, body: "Проверить макеты", model: model, window: window)
+        try await press("sidebar-projects", window: window)
+        try await checkRendered(window, step: "project_summary_return", label: meeting)
+        window.setContentSize(NSSize(width: 690, height: 740))
+        try await adaptiveAppearance(.dark, model: model, window: window)
+        _ = try await wait("project_summary_compact") {
+            guard self.visibleLabel("directory-back", window: window) != nil,
+                  self.visibleLabel("directory-row:Атлас", window: window) == nil else { return nil as Bool? }
+            return self.visibleLabel(meeting, window: window) != nil ? true : nil
+        }
+        try await capture(window, name: "summary-compact-dark")
+        try await openSummaryRecord(meeting, id: meetingID, body: "Обсудить запуск", model: model, window: window)
+        try route(.projects)
+        try await checkRendered(window, step: "project_summary_meeting_return", label: meeting)
+        return ["projects": "atlas+empty+atlas", "records": "action+meeting", "layout": "wide-light+compact-dark"]
+    }
+
+    func openSummaryRecord(_ marker: String, id: UUID, body: String, model: WorkspaceModel,
+                           window: NSWindow) async throws {
+        try await press(marker, window: window)
+        _ = try await wait("project_summary_editor:" + id.uuidString) {
+            guard ReleaseSmokeModel.projectSummaryEntry(model, id: id) else { return nil as NSTextView? }
+            return self.findTextEditor(window.contentView, text: body)
+        }
+    }
+
     func workspaceDesign(model: WorkspaceModel, window: NSWindow, files: URL) async throws -> [String: String] {
         let original = "Идеи для следующей версии"
         let draft = "Проверить черновик после изменения ширины"

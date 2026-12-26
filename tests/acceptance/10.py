@@ -207,7 +207,7 @@ def launch_smoke(app, cluster, files, phase, host, artifacts):
         env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=SYSTEM_PATH, DOCKER_HOST=host,
                    TMPDIR=str(root.parent))
         command = [app / 'Contents/MacOS/Trace', '--release-check', root]
-        subprocess.run(command, env=env, check=True, timeout=105)
+        process = subprocess.run(command, env=env, timeout=105)
         report = root / 'ui-result.json'
         if artifacts:
             target = artifacts / phase
@@ -215,10 +215,11 @@ def launch_smoke(app, cluster, files, phase, host, artifacts):
             for output in [report, root / 'accessibility.txt', *sorted(root.glob('*.png'))]:
                 if output.is_file():
                     shutil.copyfile(output, target / output.name)
-        require(report.is_file(), f'Запуск {phase} не записал результат')
+        require(report.is_file(), f'Запуск {phase} не записал результат, код {process.returncode}')
         result = json.loads(report.read_text())
         require(result.get('ok') is True and result.get('profile') == 'test',
-                f'UI этап {phase}: {result.get("check", "unknown")}')
+                f'UI этап {phase}: {result.get("check", "unknown")}, код {process.returncode}')
+        process.check_returncode()
         require(exited(int((root / 'ui-pid').read_text())) and exited(result['helperPID']),
                 f'Не завершились приложение или helper: {phase}')
         images = list(root.glob('*.png'))

@@ -4,16 +4,39 @@ public struct QuickEntryView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var editorSession = UUID()
     @State private var confirmDiscard = false
+    @State private var templates: TemplateContext?
+    @State private var insertedTemplate = false
     @Bindable var workspace: WorkspaceModel
 
     public init(workspace: WorkspaceModel) { self.workspace = workspace }
 
     private var draft: QuickEntryModel { workspace.capture }
 
+    private struct TemplateContext: Identifiable {
+        let id = UUID()
+        let scope: SharedSearchScope
+    }
+
+    var templateScope: SharedSearchScope? {
+        guard !draft.saving, !draft.awaitingConfirmation, !workspace.transfer.busy,
+              !workspace.importBusy else { return nil }
+        return workspace.sharedSearchScope
+    }
+
     public var body: some View {
         @Bindable var draft = draft
         VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            TraceSectionHeading("Новая запись", symbol: "square.and.pencil", tint: .indigo)
+            HStack {
+                TraceSectionHeading("Новая запись", symbol: "square.and.pencil", tint: .indigo)
+                Spacer()
+                Button("Шаблоны…", systemImage: "doc.on.doc") {
+                    guard let scope = templateScope else { return }
+                    templates = TemplateContext(scope: scope)
+                }
+                .traceAction()
+                .disabled(templateScope == nil)
+                .smokeRenderedLabel("quick-entry-templates")
+            }
             TraceMarkdownEditor(text: $draft.draft.body, label: "Текст новой записи",
                                 minHeight: 114, focus: .constant(true),
                                 accessibilityID: "quick-entry-text", placeholder: "Что нужно запомнить?",
@@ -51,6 +74,27 @@ public struct QuickEntryView: View {
         .traceSectionBackground()
         .frame(minWidth: 430, minHeight: 265)
         .onAppear { editorSession = UUID() }
+        // Проверка соединения и резервное копирование временно блокируют действия.
+        // Закрываем редактор только после подтверждения смены хранилища.
+        .onChange(of: workspace.lastKnownScope) { _, _ in templates = nil }
+        .sheet(item: $templates, onDismiss: {
+            if insertedTemplate {
+                editorSession = UUID()
+                insertedTemplate = false
+            }
+        }) { context in
+            EntryTemplateLibrary(scope: context.scope, zone: workspace.focus.calendarZone,
+                                 isCurrent: { context.scope == templateScope },
+                                 insert: { template, date in
+                                     guard context.scope == templateScope,
+                                           let body = template.inserting(into: draft.draft, at: date,
+                                                                         zone: workspace.focus.calendarZone)
+                                     else { return false }
+                                     draft.draft.body = body
+                                     insertedTemplate = true
+                                     return true
+                                 })
+        }
         .task(id: draft.parser?.generation) { await draft.parser?.parse() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
             draft.setContext(scope: workspace.sharedSearchScope, timeZone: workspace.focus.calendarZone.identifier)

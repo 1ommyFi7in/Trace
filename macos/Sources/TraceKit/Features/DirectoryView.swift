@@ -6,6 +6,7 @@ struct DirectoryView: View {
     var openPerson: (UUID) -> Void
     var startPersonMeeting: ((TracePerson) -> Void)? = nil
     var startProjectMeeting: ((TraceProject) -> Void)? = nil
+    var startPreparedMeeting: ((TraceProject, String) -> Void)? = nil
     var detailReveal = 0
     @State private var draft = DirectoryDraft()
     @State private var draftID = UUID()
@@ -17,6 +18,7 @@ struct DirectoryView: View {
     @State private var confirmDiscard = false
     @State private var saving = false
     @State private var showEditor = false
+    @State private var preparedMeeting: (TraceProject, String)?
     @State private var confirmArchive = false
     @State private var query = ""
     @State private var detailPresented = false
@@ -141,6 +143,14 @@ struct DirectoryView: View {
         .sheet(isPresented: $showEditor) {
             editor
         }
+        .sheet(item: $model.materials, onDismiss: presentPreparedMeeting) { materials in
+            ProjectMaterialsView(model: materials, canStartMeeting: startPreparedMeeting != nil,
+                                 isCurrent: { model.materials === materials }) { text in
+                guard model.materials === materials else { return }
+                preparedMeeting = (materials.project, text)
+                model.materials = nil
+            }
+        }
         .confirmationDialog("Переместить карточку в архив?", isPresented: $confirmArchive) {
             Button("Архивировать", role: .destructive) { Task { await model.archive() } }
         } message: {
@@ -203,10 +213,7 @@ struct DirectoryView: View {
                     }
                     .disabled(model.busy)
                     Divider()
-                    ViewThatFits(in: .horizontal) {
-                        relatedPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
-                        relatedPicker.pickerStyle(.menu)
-                    }
+                    relatedControls
                     related
                     if model.relatedCursor != nil || model.memberCursor != nil {
                         Button("Показать ещё") { Task { await model.loadMoreRelated() } }
@@ -222,6 +229,23 @@ struct DirectoryView: View {
         }
     }
 
+    private var relatedControls: some View {
+        HStack(spacing: TraceSpacing.inline) {
+            ViewThatFits(in: .horizontal) {
+                relatedPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                relatedPicker.pickerStyle(.menu)
+            }
+            if model.kind == .projects {
+                Spacer(minLength: 0)
+                Button("Подготовить…", systemImage: "doc.text") { model.prepareMaterials() }
+                    .traceAction()
+                    .disabled(model.busy)
+                    .help("Подготовить повестку, отчёт или список блокеров")
+                    .smokeRenderedLabel("project-materials")
+            }
+        }
+    }
+
     private var relatedPicker: some View {
         Picker("Связи", selection: Binding(get: { model.tab }, set: { tab in
             Task { await model.changeTab(tab) }
@@ -233,7 +257,10 @@ struct DirectoryView: View {
     }
 
     @ViewBuilder private var related: some View {
-        if let error = model.relatedError {
+        if model.tab == .summary {
+            ProjectSummaryView(model: model, openEntry: openEntry)
+                .id(model.selected?.id)
+        } else if let error = model.relatedError {
             TraceNotice(message: error)
             Button("Повторить") { Task { await model.refresh() } }
         } else if model.tab == .members, !model.members.isEmpty {
@@ -389,6 +416,13 @@ struct DirectoryView: View {
     private func cancelEditing() {
         if model.linkedNotePending || draft != originalDraft || !note.isEmpty { confirmDiscard = true }
         else { showEditor = false }
+    }
+
+    private func presentPreparedMeeting() {
+        guard let (project, text) = preparedMeeting else { return }
+        preparedMeeting = nil
+        guard model.selected?.id == project.id else { return }
+        startPreparedMeeting?(project, text)
     }
 
     private func choose(_ id: UUID) {

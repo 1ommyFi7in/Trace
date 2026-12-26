@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"local/trace/internal/rpc"
 	"local/trace/internal/store"
@@ -36,5 +37,44 @@ func TestDirectoryPageByteBudgetRetainsCursor(t *testing.T) {
 				t.Fatal("oversized single row did not return IO")
 			}
 		})
+	}
+}
+
+func TestProjectSummaryRejectsInvalidParamsBeforeStorage(t *testing.T) {
+	service := &Service{}
+	for _, input := range []string{
+		`{}`, `{"id":null}`, `{"id":42}`, `{"id":"123"}`,
+		`{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","private":true}`,
+	} {
+		request := rpc.Request{Method: "projects.summary"}
+		if err := json.Unmarshal([]byte(input), &request.Params); err != nil {
+			t.Fatal(err)
+		}
+		_, problem, stop := service.Handle(t.Context(), request)
+		if problem == nil || problem.Code != "VALIDATION" || stop {
+			t.Fatalf("params %s: got %v, stop=%v", input, problem, stop)
+		}
+	}
+}
+
+func TestProjectSummaryJSON(t *testing.T) {
+	summary := store.ProjectSummary{
+		ProjectID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+		AsOf:      time.Date(2026, 12, 26, 12, 0, 0, 123456000, time.UTC),
+		Items:     []store.ProjectSummaryItem{},
+	}
+	const prefix = `{"projectId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","asOf":"2026-12-26T12:00:00.123456Z",`
+	empty, err := json.Marshal(summary)
+	if err != nil || string(empty) != prefix+`"openActions":0,"openWaiting":0,"overdue":0,"nextMeeting":null,"items":[]}` {
+		t.Fatalf("empty summary: %s, %v", empty, err)
+	}
+	summary.OpenActions = 1
+	summary.Items = append(summary.Items, store.ProjectSummaryItem{
+		ID: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", Kind: "action", Title: "Проверить",
+	})
+	result, err := json.Marshal(summary)
+	const item = `{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","kind":"action","title":"Проверить","ownerId":null,"ownerName":null,"dueAt":null,"followUpAt":null}`
+	if err != nil || string(result) != prefix+`"openActions":1,"openWaiting":0,"overdue":0,"nextMeeting":null,"items":[`+item+`]}` {
+		t.Fatalf("summary with undated item: %s, %v", result, err)
 	}
 }

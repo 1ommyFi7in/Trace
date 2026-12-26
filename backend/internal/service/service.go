@@ -81,7 +81,7 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 	case "attachments.add", "attachments.list", "attachments.save", "attachments.remove":
 		return s.attachments(ctx, request)
 	case "people.list", "people.get", "people.create", "people.update", "people.archive",
-		"projects.list", "projects.get", "projects.create", "projects.update", "projects.archive":
+		"projects.list", "projects.get", "projects.create", "projects.update", "projects.archive", "projects.summary":
 		return s.directory(ctx, request)
 	case "entries.parse":
 		result, err := s.parseEntry(ctx, request.Params)

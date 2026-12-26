@@ -140,12 +140,19 @@ func (s *Service) projects(ctx context.Context, method string, params fields) (a
 	if !ok {
 		return nil, store.ErrEntryInvalid
 	}
-	if method == "get" || method == "archive" {
+	if method == "get" || method == "archive" || method == "summary" {
 		if len(params) != 1 {
 			return nil, store.ErrEntryInvalid
 		}
 		if _, err := s.inspect(ctx); err != nil {
 			return nil, err
+		}
+		if method == "summary" {
+			now, err := s.now()
+			if err != nil {
+				return nil, err
+			}
+			return store.GetProjectSummary(ctx, s.pool, id, now.UTC().Truncate(time.Microsecond))
 		}
 		if method == "archive" {
 			return store.ArchiveProject(ctx, s.pool, id)

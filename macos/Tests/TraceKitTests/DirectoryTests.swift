@@ -15,6 +15,9 @@ final class DirectoryTests: XCTestCase {
             case "$method" in
                 people.list) data='{"items":['"$person"'],"nextCursor":null}' ;;
                 projects.list) data='{"items":['"$project"'],"nextCursor":null}' ;;
+                projects.summary)
+                    [ "$(printf '%s' "$line" | /usr/bin/plutil -extract params.id raw -o - -)" = "00000000-0000-4000-8000-000000000002" ] || exit 20
+                    data='{"projectId":"00000000-0000-4000-8000-000000000002","asOf":"2027-01-02T03:04:05Z","openActions":0,"openWaiting":0,"overdue":0,"nextMeeting":null,"items":[]}' ;;
                 entries.list)
                     case "$line" in
                        *'"personId"'*|*'"projectId"'*) data='{"items":['"$entry"'],"nextCursor":null}' ;;
@@ -39,6 +42,11 @@ final class DirectoryTests: XCTestCase {
         await model.projects.refresh()
         let project = try XCTUnwrap(model.projects.items.first)
         await model.projects.choose(project.id)
+        XCTAssertEqual(model.projects.tab, .summary)
+        XCTAssertEqual(model.projects.summary?.projectId, project.id)
+        XCTAssertTrue(model.projects.linkedEntries.isEmpty)
+        await model.projects.changeTab(.open)
+        XCTAssertNil(model.projects.summary)
         let decision = try XCTUnwrap(model.projects.linkedEntries.first)
         XCTAssertEqual(EntryDestination(relation), EntryDestination(decision))
 
