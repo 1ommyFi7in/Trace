@@ -162,7 +162,8 @@ public struct WorkspaceView: View {
                 .navigationTitle(WorkspaceSection.planner.title)
         } else if model.section == .calendar {
             MeetingCalendarView(model: model, openEntry: { openLinkedEntry($0) },
-                                create: { startMeeting(.date($0)) })
+                                create: { startMeeting(.date($0)) },
+                                createAt: { startMeeting(.slot($0, $1)) })
                 .navigationTitle(WorkspaceSection.calendar.title)
         } else if model.section == .people {
             DirectoryView(model: model.people, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
@@ -174,7 +175,7 @@ public struct WorkspaceView: View {
                           startPreparedMeeting: { startMeeting(.prepared($0, $1)) }, detailReveal: detailReveal)
                 .navigationTitle("Проекты")
         } else if model.section == .meetings {
-            MeetingView(model: model.meetings, scope: model.sharedSearchScope, destination: $meetingDestination,
+            MeetingView(model: model.meetings, workspace: model, destination: $meetingDestination,
                         openPeople: { model.section = .people }) { openLinkedEntry(EntryDestination($0)) }
                 .navigationTitle(WorkspaceSection.meetings.title)
         } else if model.section == .quarter {

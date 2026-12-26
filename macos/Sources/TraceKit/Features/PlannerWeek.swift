@@ -6,9 +6,19 @@ struct PlannerFilters: Equatable {
     var project: UUID?
     var query = ""
 
+    var isEmpty: Bool {
+        kind == nil && owner == nil && project == nil && !LocalListFilter.active(query)
+    }
+
+    func available(in snapshot: PlannerSnapshot) -> Bool {
+        if let owner, snapshot.owners[owner] == nil { return false }
+        if let project, snapshot.projects[project] == nil { return false }
+        return true
+    }
+
     func matches(_ task: PlannerTask, in snapshot: PlannerSnapshot) -> Bool {
         let entry = task.entry
-        guard kind == nil || kind?.rawValue == entry.kind,
+        guard available(in: snapshot), kind == nil || kind?.rawValue == entry.kind,
               owner == nil || owner == entry.ownerId,
               project == nil || project == entry.projectId else { return false }
         return LocalListFilter.includes(query, values: [

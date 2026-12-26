@@ -35,7 +35,7 @@ class ReleaseTests(unittest.TestCase):
         return result.stdout.strip()
 
     def prepare_bundle(self):
-        for name in release.FILES + ('scripts/app_import.py',):
+        for name in release.IMPORT_KIT:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
@@ -104,6 +104,15 @@ class ReleaseTests(unittest.TestCase):
         (kit / 'scripts/app_import.py').unlink()
         self.package(success=False)
         self.assertEqual(self.archive.read_bytes(), original)
+
+    def test_package_has_no_external_copies(self):
+        self.prepare_bundle()
+        self.package()
+        with zipfile.ZipFile(self.archive) as archive:
+            entries = archive.namelist()
+            self.assertEqual(len(entries), 17)
+            self.assertEqual([name for name in entries if not name.startswith('Trace.app/')], ['README.md'])
+            self.assertEqual(archive.read('README.md').decode('utf-8'), release.README)
 
     def test_distribution_preserves_previous_pair(self):
         self.prepare_bundle()

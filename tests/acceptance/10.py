@@ -26,22 +26,7 @@ IMPORT_KIT = {
     'scripts/import.sql', 'scripts/app_import.py',
 }
 EXPECTED = {
-    'README.md', 'infra/compose.yaml', 'scripts/db.py', 'scripts/automatic_backup.py',
-    'scripts/meeting_import.py', 'docs/MEETING_IMPORT.md', 'docs/meeting-import.schema.json', 'examples/meeting.md',
-    'scripts/obsidian_import.py',
-    'scripts/obsidian_vault.py',
-    'scripts/import.sql',
-    'docs/OBSIDIAN_IMPORT.md',
-    'examples/obsidian/NewWork/Встречи/2025-02-01-Пример.md',
-    'examples/obsidian/NewWork/Люди/Участник.md',
-    'examples/obsidian/NewWork/Материалы/Пример.md',
-    'examples/obsidian/NewWork/Материалы/пример.png',
-    'examples/obsidian/NewWork/Проекты/Пример.md',
-    'examples/obsidian/Work/01 Люди/Участник/2025-02-01 1-1 — Участник.md',
-    'examples/obsidian/Work/01 Люди/Участник/Участник.md',
-    'examples/obsidian/Work/Дневник/2025-02-01.md',
-    'scripts/storage_migrations.py', 'backend/migrations/001_init.sql',
-    'backend/migrations/registry.json', 'Trace.app/Contents/Info.plist',
+    'README.md', 'Trace.app/Contents/Info.plist',
     'Trace.app/Contents/MacOS/Trace', 'Trace.app/Contents/Helpers/trace-core',
     'Trace.app/Contents/_CodeSignature/CodeResources',
     'Trace.app/Contents/Resources/Trace.icns',
@@ -127,8 +112,6 @@ def unpack_release(root):
         for name in IMPORT_KIT:
             payload = release.read(f'Trace.app/Contents/Resources/ImportKit/{name}')
             require(payload == (ROOT / name).read_bytes(), f'Встроенный ресурс {name} расходится с исходником')
-            if name != 'scripts/app_import.py':
-                require(payload == release.read(name), f'Встроенный ресурс {name} расходится с внешним')
         for name in entries:
             payload = release.read(name)
             for path in (Path.home(), ROOT):
@@ -248,10 +231,21 @@ def run(artifacts):
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
         check_app_icon(app)
 
-        sys.path.insert(0, str(kit / 'scripts'))
-        import db
+        release_app = kit / 'Trace.app'
+        import_kit = release_app / 'Contents/Resources/ImportKit'
+        sys.path.insert(0, str(import_kit / 'scripts'))
+        previous = sys.dont_write_bytecode
+        try:
+            sys.dont_write_bytecode = True
+            import db
+        finally:
+            sys.dont_write_bytecode = previous
+            sys.path.pop(0)
+        for module in (db, db.automatic_backup, db.storage_migrations):
+            require(Path(module.__file__).parent == import_kit / 'scripts',
+                    f'Модуль {module.__name__} загружен вне подписанного ImportKit')
+        require(db.ROOT == import_kit, 'Bootstrap не использует распакованный ImportKit')
         setup = runpy.run_path(str(ROOT / 'tests/roundtrip.py'))
-        require(db.ROOT == kit, 'Bootstrap не использует распакованные скрипты')
 
         def new_cluster(name, *, excluded_port=None):
             cluster = db.Cluster('test', root / name)
@@ -293,6 +287,7 @@ def run(artifacts):
         reopened = launch_smoke(app, b, files, 'reopen', host, artifacts)
         require(original == restored == reopened and a_rows == setup['rows'](b), 'Данные A и B расходятся')
         require((files / 'Restored attachment.txt').read_bytes() == attached.read_bytes(), 'Вложение изменилось')
+        subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', release_app], check=True, timeout=20)
 
         if artifacts:
             report = dict(architecture=platform.machine(), archive=archive.name,

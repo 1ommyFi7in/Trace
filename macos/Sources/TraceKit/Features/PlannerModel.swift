@@ -33,8 +33,13 @@ struct PlannerResult {
 
 @MainActor @Observable
 final class PlannerModel {
+    enum Presentation {
+        case loading, recovery(String), retry(String), content(PlannerSnapshot)
+    }
+
     private let client: CoreClient
     private var generation = 0
+    private var selectionScope: SharedSearchScope?
     private(set) var scope: SharedSearchScope?
     private(set) var snapshot: PlannerSnapshot?
     private(set) var loading = false
@@ -51,14 +56,31 @@ final class PlannerModel {
     var workload = false {
         didSet { selection.removeAll() }
     }
+    var showBoard = false {
+        didSet {
+            selection.removeAll()
+            lane = nil
+        }
+    }
+    var lane: PlannerLane?
+    var savedFilters: [PlannerSavedFilter] = []
     var selection = Set<UUID>()
 
     init(client: CoreClient) {
         self.client = client
     }
 
+    func presentation(in workspace: WorkspaceModel) -> Presentation {
+        if case .unavailable(let message) = workspace.connection { return .recovery(message) }
+        guard let scope, scope == workspace.sharedSearchScope else { return .loading }
+        if let snapshot { return .content(snapshot) }
+        if let error { return .retry(error) }
+        return .loading
+    }
+
     func reset() {
         generation += 1
+        selectionScope = nil
         scope = nil
         snapshot = nil
         loading = false
@@ -68,21 +90,32 @@ final class PlannerModel {
         anchor = Date()
         queue = .week
         workload = false
+        showBoard = false
+        savedFilters = []
         filters = PlannerFilters()
+    }
+
+    func restore(_ item: PlannerSavedFilter, scope: SharedSearchScope) -> Bool {
+        guard self.scope == scope, let snapshot, savedFilters.contains(item),
+              item.filters.available(in: snapshot) else { return false }
+        filters = item.filters
+        return true
     }
 
     func refresh(scope: SharedSearchScope?, preservingResult: Bool = false) async {
         guard !saving else { return }
-        if self.scope != scope { reset() }
-        guard let scope else { return }
+        // При проверке подключения сохраняем фильтры до подтверждения той же базы.
+        if let scope, selectionScope != scope { reset() }
         self.scope = scope
         generation += 1
         let request = generation
-        loading = true
+        loading = scope != nil
         error = nil
         snapshot = nil
         selection.removeAll()
-        if !preservingResult { result = nil }
+        if !preservingResult || scope == nil { result = nil }
+        guard let scope else { return }
+        selectionScope = scope
         defer { if request == generation { loading = false } }
         do {
             let fresh = try await client.plannerSnapshot()

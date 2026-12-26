@@ -18,6 +18,7 @@ struct PlannerSnapshot: Sendable {
     let tasks: [PlannerTask]
     let owners: [UUID: String]
     let projects: [UUID: String]
+    let projectRecords: [TraceProject]
 
     init(entries: [TraceEntry], people: [TracePerson], projects: [TraceProject]) throws {
         tasks = try entries.map(PlannerTask.init).sorted { left, right in
@@ -27,6 +28,7 @@ struct PlannerSnapshot: Sendable {
         }
         owners = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0.pickerLabel(in: people)) })
         self.projects = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0.pickerLabel(in: projects)) })
+        projectRecords = projects
     }
 
     func owner(_ id: UUID?) -> String {

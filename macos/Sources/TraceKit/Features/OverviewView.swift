@@ -5,6 +5,7 @@ struct OverviewView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.appearsActive) private var appearsActive
+    @State private var portfolio: ProjectPortfolioSession?
 
     let model: WorkspaceModel
     let openEntry: (EntryDestination) -> Void
@@ -33,10 +34,19 @@ struct OverviewView: View {
                 .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
+            .sheet(item: $portfolio) { session in
+                ProjectPortfolioView(workspace: model, session: session)
+                    .frame(width: min(820, max(600, geometry.size.width)),
+                           height: min(580, max(330, geometry.size.height - 32)))
+            }
         }
         .traceSectionBackground()
         .onAppear(perform: refresh)
         .onDisappear { model.overview.hide() }
+        .onChange(of: model.lastKnownScope) { _, known in
+            portfolio?.checkScope(known)
+            if portfolio?.expired == true { portfolio = nil }
+        }
         .onChange(of: model.overviewDatabase) { _, _ in refresh() }
         .onChange(of: model.entryChange) { _, _ in refresh() }
         .onChange(of: model.focus.calendarZone) { _, _ in
@@ -67,39 +77,57 @@ struct OverviewView: View {
     }
 
     private func header(width: CGFloat) -> some View {
-        let wide = width >= 760
+        let wide = width >= 820
         let layout = wide
             ? AnyLayout(HStackLayout(alignment: .center, spacing: TraceSpacing.related))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: TraceSpacing.related))
         return layout {
-            TimelineView(.periodic(from: .now, by: 60)) { clock in
-                let zone = model.focus.calendarZone
-                HStack(spacing: TraceSpacing.related) {
-                    calendarLeaf(clock.date, zone: zone)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Ваш день")
-                            .font(.title.weight(.bold))
-                            .accessibilityAddTraits(.isHeader)
-                            .smokeRenderedLabel("layout-overview-title")
-                        Text(Self.calendarDate(clock.date, zone: zone))
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .smokeRenderedLabel("layout-overview-date")
+            HStack(spacing: TraceSpacing.related) {
+                TimelineView(.periodic(from: .now, by: 60)) { clock in
+                    let zone = model.focus.calendarZone
+                    HStack(spacing: TraceSpacing.related) {
+                        calendarLeaf(clock.date, zone: zone)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Ваш день")
+                                .font(.title.weight(.bold))
+                                .accessibilityAddTraits(.isHeader)
+                                .smokeRenderedLabel("layout-overview-title")
+                            Text(Self.calendarDate(clock.date, zone: zone))
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .smokeRenderedLabel("layout-overview-date")
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                if !wide, case .connected = model.connection {
+                    portfolioButton
+                }
             }
             if case .connected = model.connection {
                 if wide {
-                    HStack(spacing: TraceSpacing.inline) { quickActions }
-                        .controlSize(.large)
-                        .fixedSize(horizontal: true, vertical: false)
+                    HStack(spacing: TraceSpacing.inline) {
+                        portfolioButton
+                        quickActions
+                    }
+                    .controlSize(.large)
+                    .fixedSize(horizontal: true, vertical: false)
                 } else {
                     TraceChoiceRow { quickActions }
                         .controlSize(.regular)
                 }
             }
         }
+    }
+
+    private var portfolioButton: some View {
+        Button("Портфель проектов", systemImage: "folder") {
+            if let scope = model.sharedSearchScope { portfolio = ProjectPortfolioSession(scope: scope) }
+        }
+        .traceAction()
+        .disabled(model.sharedSearchScope == nil)
+        .accessibilityIdentifier("overview-portfolio")
+        .smokeRenderedLabel("overview-portfolio")
     }
 
     private func calendarLeaf(_ date: Date, zone: TimeZone) -> some View {

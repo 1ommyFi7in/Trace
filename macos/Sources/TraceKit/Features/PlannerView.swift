@@ -5,28 +5,39 @@ struct PlannerView: View {
     let openEntry: (EntryDestination) -> Void
     @State private var now = Date()
     @State private var change: PlannerChange?
+    @State private var filterRequest: FilterRequest?
     @FocusState private var searchFocused: Bool
     private var model: PlannerModel { workspace.planner }
     private var zone: TimeZone { workspace.focus.calendarZone }
 
+    private struct FilterRequest: Identifiable {
+        let id = UUID()
+        let scope: SharedSearchScope
+        let draft: PlannerFilters?
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: TraceSpacing.related) {
-                if let scope = workspace.sharedSearchScope, scope == model.scope, let result = model.result {
-                    outcome(result)
+        GeometryReader { geometry in
+            let width = geometry.size.width - 2 * TraceSpacing.compact
+            ScrollView {
+                VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                    switch model.presentation(in: workspace) {
+                    case .content(let snapshot):
+                        if let result = model.result { outcome(result) }
+                        content(snapshot, width: width)
+                    case .recovery(let message):
+                        WorkspaceConnectionRecovery(model: workspace, message: message, dataID: "planner-open-data")
+                            .tracePanel()
+                    case .retry(let error):
+                        if let result = model.result { outcome(result) }
+                        TraceNotice(message: error)
+                        Button("Повторить", action: refresh).traceAction().smokeRenderedLabel("planner-retry")
+                    case .loading:
+                        ProgressView("Загружаем поручения…")
+                    }
                 }
-                if let snapshot = model.snapshot, model.scope == workspace.sharedSearchScope {
-                    let week = PlannerWeek(snapshot: snapshot, filters: model.filters,
-                                           anchor: model.anchor, now: now, zone: zone)
-                    content(snapshot, week: week)
-                } else if let error = model.error {
-                    TraceNotice(message: error)
-                    Button("Повторить", action: refresh).traceAction().smokeRenderedLabel("planner-retry")
-                } else {
-                    ProgressView("Загружаем поручения…")
-                }
+                .tracePage(padding: TraceSpacing.compact)
             }
-            .tracePage(padding: TraceSpacing.compact)
         }
         .disabled(model.saving || workspace.switchingDatabase || workspace.importBusy)
         .traceSectionBackground()
@@ -40,6 +51,13 @@ struct PlannerView: View {
             }
         }
         .onChange(of: zone) { model.queue = .week }
+        .onChange(of: workspace.sharedSearchScope) {
+            change = nil
+            filterRequest = nil
+        }
+        .sheet(item: $filterRequest) { request in
+            PlannerFilterSheet(workspace: workspace, scope: request.scope, draft: request.draft)
+        }
         .sheet(item: $change) { change in
             PlannerConfirmation(change: change, zone: zone, submit: workspace.applyPlannerChange)
         }
@@ -49,16 +67,46 @@ struct PlannerView: View {
         Task { await model.refresh(scope: workspace.sharedSearchScope) }
     }
 
-    private func content(_ snapshot: PlannerSnapshot, week: PlannerWeek) -> some View {
+    @ViewBuilder
+    private func content(_ snapshot: PlannerSnapshot, width: CGFloat) -> some View {
+        @Bindable var model = model
+        if model.showBoard {
+            let board = PlannerBoard(snapshot: snapshot, filters: model.filters, now: now, zone: zone)
+            HStack {
+                Button("Неделя", systemImage: "calendar") { model.showBoard = false }
+                    .traceAction().smokeRenderedLabel("planner-board-week")
+                Text("Открыто · \(board.total)").font(.headline.monospacedDigit())
+                    .accessibilityAddTraits(.isHeader)
+                    .smokeRenderedLabel("planner-board-total:\(board.total)")
+                Spacer()
+                if model.lane != nil {
+                    Button("Все сроки") { model.lane = nil }
+                        .buttonStyle(.link).smokeRenderedLabel("planner-board-all")
+                }
+                Button("Обновить", systemImage: "arrow.clockwise", action: refresh)
+                    .labelStyle(.iconOnly).help("Обновить").traceAction().smokeRenderedLabel("planner-refresh")
+            }
+            filters(snapshot, width: width)
+            PlannerBoardView(board: board, snapshot: snapshot, wide: width >= 740, lane: $model.lane,
+                             openEntry: openEntry) { task, move in
+                propose([task], move: move)
+            }
+        } else {
+            let week = PlannerWeek(snapshot: snapshot, filters: model.filters, anchor: model.anchor, now: now, zone: zone)
+            weekContent(snapshot, week: week, width: width)
+        }
+    }
+
+    private func weekContent(_ snapshot: PlannerSnapshot, week: PlannerWeek, width: CGFloat) -> some View {
         let tasks = week.tasks(in: model.queue)
         return VStack(alignment: .leading, spacing: TraceSpacing.related) {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
-                navigation(week)
+                navigation(week, compact: width < 550)
                 days(week)
                 queues(week)
             }
             .tracePanel(padding: TraceSpacing.related)
-            filters(snapshot)
+            filters(snapshot, width: width)
             if tasks.isEmpty {
                 ContentUnavailableView("Нет поручений", systemImage: "calendar",
                                        description: Text("Выберите другой день или измените фильтры."))
@@ -66,10 +114,10 @@ struct PlannerView: View {
             } else if model.workload {
                 workload(week, snapshot: snapshot)
             } else {
-                actions(tasks, calendar: week.calendar)
+                actions(tasks)
                 LazyVStack(spacing: 4) {
                     ForEach(tasks) { task in
-                        row(task, snapshot: snapshot, calendar: week.calendar)
+                        row(task, snapshot: snapshot)
                     }
                 }
                 .tracePanel(padding: TraceSpacing.inline)
@@ -77,13 +125,15 @@ struct PlannerView: View {
         }
     }
 
-    private func navigation(_ week: PlannerWeek) -> some View {
+    private func navigation(_ week: PlannerWeek, compact: Bool) -> some View {
         HStack(spacing: TraceSpacing.inline) {
             Text(week.days[0].formatted(style.day().month(.abbreviated)) + " – " +
-                 week.days[6].formatted(style.day().month(.abbreviated).year()))
+                 week.days[6].formatted(compact ? style.day().month(.abbreviated) : style.day().month(.abbreviated).year()))
                 .font(.headline).accessibilityAddTraits(.isHeader)
                 .smokeRenderedLabel("planner-week-start:\(Int(week.days[0].timeIntervalSince1970))")
                 .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Доска", systemImage: "rectangle.split.3x1") { model.showBoard = true }
+                .help("Все открытые поручения по срокам").smokeRenderedLabel("planner-board")
             Button("Предыдущая неделя", systemImage: "chevron.left") {
                 model.moveWeek(-1, calendar: week.calendar)
             }
@@ -155,17 +205,20 @@ struct PlannerView: View {
             .smokeRenderedLabel(marker)
     }
 
-    private func filters(_ snapshot: PlannerSnapshot) -> some View {
+    private func filters(_ snapshot: PlannerSnapshot, width: CGFloat) -> some View {
         @Bindable var model = model
         return VStack(spacing: TraceSpacing.inline) {
             HStack {
                 TraceListSearch(query: $model.filters.query, label: "Задача, проект или человек",
                                 identifier: "planner-search", focus: $searchFocused)
                     .smokeRenderedLabel("planner-search")
-                Button(model.workload ? "Поручения" : "Нагрузка", systemImage: model.workload ? "list.bullet" : "person.2") {
-                    model.workload.toggle()
+                if !model.showBoard {
+                    Button(model.workload ? "Поручения" : "Нагрузка", systemImage: model.workload ? "list.bullet" : "person.2") {
+                        model.workload.toggle()
+                    }
+                    .traceAction(primary: model.workload).smokeRenderedLabel("planner-workload")
                 }
-                .traceAction(primary: model.workload).smokeRenderedLabel("planner-workload")
+                if width >= 650 || model.showBoard { savedActions(compact: width < 550) }
             }
             HStack {
                 Picker("Вид", selection: $model.filters.kind) {
@@ -179,17 +232,58 @@ struct PlannerView: View {
                     .smokeRenderedLabel("planner-owner")
             }
             .labelsHidden()
-            if model.filters != PlannerFilters() {
-                Button("Сбросить фильтры") { model.filters = PlannerFilters() }
-                    .buttonStyle(.link)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if width < 650 && !model.showBoard {
+                HStack {
+                    savedActions(compact: false)
+                    Spacer()
+                }
+            }
+            if !model.filters.available(in: snapshot) {
+                TraceNotice(message: "Ответственный или проект недоступен. Измените фильтры.")
             }
         }
+    }
+
+    @ViewBuilder private func savedActions(compact: Bool) -> some View {
+        if compact {
+            filterButtons.labelStyle(.iconOnly)
+        } else {
+            filterButtons
+        }
+    }
+
+    private var filterButtons: some View {
+        HStack(spacing: TraceSpacing.inline) {
+            Button("Мои фильтры", systemImage: "line.3.horizontal.decrease.circle") {
+                requestFilters(nil)
+            }
+            .help("Мои фильтры").smokeRenderedLabel("planner-saved-filters")
+            Button("Сохранить", systemImage: "bookmark") { requestFilters(model.filters) }
+                .disabled(model.filters.isEmpty)
+                .help("Сохранить текущие фильтры").smokeRenderedLabel("planner-save-filter")
+            if !model.filters.isEmpty {
+                Button("Сбросить фильтры", systemImage: "arrow.counterclockwise") {
+                    searchFocused = false
+                    model.filters = PlannerFilters()
+                }
+                .labelStyle(.iconOnly).help("Сбросить фильтры").smokeRenderedLabel("planner-reset-filters")
+            }
+        }
+        .traceAction()
+    }
+
+    private func requestFilters(_ draft: PlannerFilters?) {
+        guard let scope = workspace.sharedSearchScope, scope == model.scope else { return }
+        searchFocused = false
+        filterRequest = FilterRequest(scope: scope, draft: draft)
     }
 
     private func directoryPicker(_ title: String, labels: [UUID: String], selection: Binding<UUID?>) -> some View {
         Picker(title, selection: selection) {
             Text(title).tag(nil as UUID?)
+            if let id = selection.wrappedValue, labels[id] == nil {
+                Text("Недоступно · " + id.uuidString.suffix(8)).tag(Optional(id))
+            }
             ForEach(labels.keys.sorted { labels[$0, default: ""].localizedStandardCompare(labels[$1, default: ""]) == .orderedAscending },
                     id: \.self) { id in
                 Text(labels[id, default: ""]).tag(Optional(id))
@@ -197,7 +291,7 @@ struct PlannerView: View {
         }
     }
 
-    private func actions(_ tasks: [PlannerTask], calendar: Calendar) -> some View {
+    private func actions(_ tasks: [PlannerTask]) -> some View {
         let selected = tasks.filter { model.selection.contains($0.id) }
         return HStack {
             Button(selected.count == tasks.count ? "Снять выбор" : "Выбрать все") {
@@ -209,25 +303,25 @@ struct PlannerView: View {
                 Text("\(selected.count)").font(.headline.monospacedDigit())
                     .smokeRenderedLabel("planner-selected:\(selected.count)")
                 Button("Перенести", systemImage: "calendar.badge.clock") {
-                    propose(selected, move: true, calendar: calendar)
+                    propose(selected, move: true)
                 }
                 .traceAction().smokeRenderedLabel("planner-move")
                 Button("Завершить", systemImage: "checkmark") {
-                    propose(selected, move: false, calendar: calendar)
+                    propose(selected, move: false)
                 }
                 .traceAction().smokeRenderedLabel("planner-complete")
             }
         }
     }
 
-    private func propose(_ tasks: [PlannerTask], move: Bool, calendar: Calendar) {
+    private func propose(_ tasks: [PlannerTask], move: Bool) {
         guard let scope = workspace.sharedSearchScope, scope == model.scope else { return }
-        let tomorrow = focusRescheduledDate(original: nil, daysFromToday: 1, now: Date(), zone: calendar.timeZone)
+        let tomorrow = focusRescheduledDate(original: nil, daysFromToday: 1, now: Date(), zone: zone)
         guard !move || tomorrow != nil else { return }
         change = PlannerChange(scope: scope, tasks: tasks, due: move ? tomorrow : nil)
     }
 
-    private func row(_ task: PlannerTask, snapshot: PlannerSnapshot, calendar: Calendar) -> some View {
+    private func row(_ task: PlannerTask, snapshot: PlannerSnapshot) -> some View {
         let title = TraceMarkdown.summary(task.entry.body)
         let selected = model.selection.contains(task.id)
         return HStack(spacing: TraceSpacing.related) {
@@ -254,8 +348,8 @@ struct PlannerView: View {
             }
             .buttonStyle(.plain).smokeRenderedLabel("planner-open:" + task.id.uuidString)
             Menu {
-                Button("Перенести") { propose([task], move: true, calendar: calendar) }
-                Button("Завершить") { propose([task], move: false, calendar: calendar) }
+                Button("Перенести") { propose([task], move: true) }
+                Button("Завершить") { propose([task], move: false) }
             } label: {
                 Label("Действия", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }

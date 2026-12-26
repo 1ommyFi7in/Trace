@@ -4,6 +4,7 @@ struct MeetingCalendarView: View {
     let model: WorkspaceModel
     let openEntry: (EntryDestination) -> Void
     let create: (Date) -> Void
+    let createAt: (Date, SharedSearchScope) -> Void
 
     @Environment(\.timeZone) private var zone
     @State private var expanded = false
@@ -11,6 +12,8 @@ struct MeetingCalendarView: View {
     @State private var retry = 0
     @State private var export: Export?
     @State private var exportNotice: String?
+    @State private var availability: Availability?
+    @State private var chosenSlot: (day: Availability, date: Date)?
     @FocusState private var focusedDay: Date?
 
     private struct Source: Equatable {
@@ -37,6 +40,13 @@ struct MeetingCalendarView: View {
         let selected: Date
         let day: MeetingCalendarExport
         let month: MeetingCalendarExport
+    }
+
+    private struct Availability: Identifiable {
+        let id = UUID()
+        let source: Source
+        let day: Date
+        let calendar: Calendar
     }
 
     private var source: Source {
@@ -96,15 +106,29 @@ struct MeetingCalendarView: View {
             }
             .onChange(of: source) { _, newSource in
                 loaded.removeAll { $0.request.source != newSource }
+                availability = nil
+                chosenSlot = nil
                 export = nil
                 exportNotice = nil
             }
             .onChange(of: selected) { _, _ in
+                availability = nil
+                chosenSlot = nil
                 export = nil
                 exportNotice = nil
             }
             .task(id: next) {
                 if let next, next.source.scope != nil { await load(next) }
+            }
+            .sheet(item: $availability, onDismiss: openSlot) { day in
+                MeetingCalendarAvailabilityView(client: model.client, day: day.day, calendar: day.calendar,
+                                                compact: proxy.size.height < 420,
+                                                isCurrent: { isCurrent(day) }) { date in
+                    guard isCurrent(day) else { return }
+                    chosenSlot = (day, date)
+                    availability = nil
+                }
+                .frame(width: 480, height: min(460, max(340, proxy.size.height - 24)), alignment: .topLeading)
             }
         }
         .traceSectionBackground()
@@ -120,6 +144,18 @@ struct MeetingCalendarView: View {
                                       },
                                       saved: { exportNotice = $0 })
         }
+    }
+
+    private func isCurrent(_ day: Availability) -> Bool {
+        day.source == source && day.day == selected && model.section == .calendar &&
+            !model.importBusy && !model.transfer.busy
+    }
+
+    private func openSlot() {
+        guard let slot = chosenSlot else { return }
+        chosenSlot = nil
+        guard isCurrent(slot.day), let scope = slot.day.source.scope else { return }
+        createAt(slot.date, scope)
     }
 
     private func load(_ request: Request) async {
@@ -272,6 +308,13 @@ struct MeetingCalendarView: View {
                     .disabled(source.scope == nil)
                     .smokeRenderedLabel("calendar-new")
             }
+            Button("Подобрать время", systemImage: "clock") {
+                guard source.scope != nil else { return }
+                availability = Availability(source: source, day: selected, calendar: calendar)
+            }
+            .traceAction()
+            .disabled(source.scope == nil || model.importBusy || model.transfer.busy)
+            .smokeRenderedLabel("calendar-find-time")
             if let exportNotice {
                 Text(exportNotice)
                     .font(.callout)
