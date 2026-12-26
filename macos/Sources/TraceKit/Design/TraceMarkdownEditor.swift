@@ -334,7 +334,7 @@ struct TraceMarkdownPreview: View {
             Text(verbatim: text).font(.system(.callout, design: .monospaced))
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous))
         case let .text(text):
             inline(text)
         case .space:

@@ -1,6 +1,13 @@
 import SwiftUI
 
 struct InboxView: View {
+    struct ReturnAction {
+        let title: String
+        let hint: String
+        let identifier: String
+        let action: () -> Void
+    }
+
     private enum Destination {
         case entry(UUID?)
         case filter(InboxStatus, Bool)
@@ -8,7 +15,7 @@ struct InboxView: View {
 
     @Bindable var inbox: InboxModel
     var openQuickEntry: () -> Void
-    var returnToOverview: (() -> Void)? = nil
+    var returnAction: ReturnAction?
     var detailReveal = 0
     @State private var query = ""
     @State private var pendingDestination: Destination?
@@ -22,10 +29,11 @@ struct InboxView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: TraceSpacing.related) {
-                if let returnToOverview {
-                    Button("В обзор", systemImage: "chevron.left", action: returnToOverview)
-                        .help("Вернуться в обзор. Черновик останется в редакторе.")
-                        .smokeRenderedLabel("inbox-return")
+                if let returnAction {
+                    Button(returnAction.title, systemImage: "chevron.left", action: returnAction.action)
+                        .help(returnAction.hint)
+                        .accessibilityIdentifier(returnAction.identifier)
+                        .smokeRenderedLabel(returnAction.identifier)
                 }
                 Picker("Статус", selection: Binding(
                     get: { inbox.status },
@@ -43,9 +51,8 @@ struct InboxView: View {
                     captureButton.labelStyle(.iconOnly)
                 }
             }
-            .padding(TraceSpacing.related)
-            .background(TraceTheme.paper)
-            Divider()
+            .padding(.horizontal, TraceSpacing.panel)
+            .padding(.top, TraceSpacing.related)
             TraceRecordSplit(detailPresented: $detailPresented, hasDetail: inbox.selected != nil,
                              accessibilityPrefix: "inbox", onBack: requestSearchFocus,
                              find: showSearch, onCompactOpen: { focusEditor = true },
@@ -55,7 +62,7 @@ struct InboxView: View {
                 details
             }
         }
-        .traceSectionBackground(.blue)
+        .traceSectionBackground()
         .onChange(of: inbox.selected?.id, initial: true) { _, id in
             detailPresented = id != nil
         }
@@ -135,14 +142,13 @@ struct InboxView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(TraceTheme.paper)
     }
 
     @ViewBuilder private var listContent: some View {
         if !visibleEntries.isEmpty {
             List(selection: listSelection) {
                 ForEach(visibleEntries) { entry in
-                    HStack(alignment: .top, spacing: TraceSpacing.inline) {
+                    HStack(alignment: .center, spacing: TraceSpacing.related) {
                         TraceGlyph(symbol: entry.presentation.symbol, tint: entry.presentation.tint)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(TraceMarkdown.summary(entry.body)).font(.body.weight(.medium)).lineLimit(2)
@@ -156,15 +162,12 @@ struct InboxView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .traceRecordRow()
                     .tag(entry.id)
                     .smokeRenderedLabel("inbox-row:" + entry.body)
                 }
             }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
+            .traceRecordList()
         } else if inbox.error == nil {
             if inbox.busy {
                 ProgressView("Загружаем записи…")
@@ -207,7 +210,7 @@ struct InboxView: View {
                         }
                         entryContext(entry)
                         TraceMarkdownEditor(text: $inbox.editor.body, label: "Текст записи",
-                                            minHeight: 150, focus: $focusEditor, accessibilityID: "inbox-entry-text",
+                                            minHeight: wide ? 150 : 110, focus: $focusEditor, accessibilityID: "inbox-entry-text",
                                             focusChanged: { focused in
                                                 if focused { detailPresented = true }
                                             }, onEscape: wide ? nil : showSearch)
@@ -235,16 +238,15 @@ struct InboxView: View {
                                     .disabled(inbox.busy)
                             }
                         }
+                        Divider()
                         EntryLinksEditor(inbox: inbox, entry: entry)
-                            .tracePanel()
+                        Divider()
                         EntryAttachmentsView(resources: inbox.resources, entry: entry)
-                            .tracePanel()
                     }
-                    .tracePage()
+                    .tracePage(padding: wide ? TraceSpacing.section : TraceSpacing.compact)
                 }
                 Divider()
                 editorActions(entry)
-                    .background(TraceTheme.paper)
             }
         } else {
             ContentUnavailableView("Выберите запись", systemImage: "doc.text",
@@ -275,7 +277,7 @@ struct InboxView: View {
             }
         }
         .frame(maxWidth: TraceSpacing.readingWidth, alignment: .trailing)
-        .padding(.horizontal, TraceSpacing.page)
+        .padding(.horizontal, wide ? TraceSpacing.section : TraceSpacing.compact)
         .padding(.vertical, TraceSpacing.related)
         .frame(maxWidth: .infinity)
     }

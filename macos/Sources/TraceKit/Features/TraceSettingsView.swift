@@ -68,8 +68,7 @@ public struct TraceSettingsView: View {
             }
             #endif
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
+        .traceForm()
         .traceSectionBackground()
         .frame(minWidth: 420, minHeight: 300)
     }

@@ -4,6 +4,7 @@ import SwiftUI
 struct FocusView: View {
     @Bindable var model: FocusModel
     let reminders: ReminderCoordinator
+    var scope: SharedSearchScope?
     var openEntry: (EntryDestination) -> Void
     var openPerson: (UUID) -> Void
     var openProject: (UUID) -> Void
@@ -51,11 +52,11 @@ struct FocusView: View {
                             .disabled(model.busy)
                     }
                 }
-                .tracePanel(padding: TraceSpacing.section)
+                .tracePanel()
             }
             .tracePage()
         }
-        .traceSectionBackground(.orange)
+        .traceSectionBackground()
         .task {
             await model.refresh()
             if model.didLoad { await model.prepareCreationOptions() }
@@ -70,7 +71,7 @@ struct FocusView: View {
         .sheet(item: $dateEntry) { entry in
             FocusDatesForm(entry: entry, model: model, reminders: reminders)
         }
-        .sheet(item: $newEntry) { draft in FocusEditor(model: model, draft: draft) }
+        .sheet(item: $newEntry) { draft in FocusEditor(model: model, scope: scope, draft: draft) }
         .sheet(isPresented: $showReminders) {
             UpcomingReminders(reminders: reminders, open: openEntry)
                 .environment(\.timeZone, model.calendarZone)
@@ -476,7 +477,7 @@ private struct FocusDatesForm: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: TraceSpacing.related) {
             Text("Срок и напоминание").font(.title2.weight(.semibold))
             Text(model.calendarZone.identifier)
                 .font(.caption)
@@ -525,7 +526,7 @@ private struct FocusDatesForm: View {
             }
         }
         .environment(\.timeZone, model.calendarZone)
-        .padding(20)
+        .padding(TraceSpacing.section)
         .frame(minWidth: 360)
         .interactiveDismissDisabled(editingRule)
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Trace PostgreSQL 17 development and recovery utilities. Python 3.9+."""
 import argparse, contextlib, datetime, fcntl, hashlib, json, os, re, secrets
-import shutil, signal, socket, subprocess, sys, tempfile, zipfile
+import shutil, signal, socket, stat, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 import automatic_backup, storage_migrations
@@ -31,25 +31,69 @@ class ComposeTimeout(ValueError):
     pass
 
 
+class DockerUnavailable(ValueError):
+    pass
+
+
+def local_docker():
+    host = os.environ.get('DOCKER_HOST')
+    if host and not host.startswith('unix:///'):
+        raise ValueError('Нужен локальный Unix-контекст Docker.')
+    try:
+        endpoint = subprocess.check_output(
+            ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
+            text=True, stderr=subprocess.DEVNULL, timeout=8,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        raise DockerUnavailable('Локальный Docker недоступен.') from None
+    if not endpoint.startswith('unix:///'):
+        raise ValueError('Нужен локальный Unix-контекст Docker.')
+    return endpoint if os.environ.get('DOCKER_CONTEXT') else host or endpoint
+
+
 def require(condition, msg):
     if not condition:
         raise ValueError(msg)
 
-def digest(path):
+def regular_file(path, flags):
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), 'Ожидался обычный файл')
+        if flags & os.O_EXCL:
+            os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_limited(path, limit):
+    with open(path, 'rb', opener=regular_file) as source:
+        data = source.read(limit + 1)
+    require(len(data) <= limit, 'Размер файла вне лимитов')
+    return data.decode('utf-8')
+
+
+def stream_digest(stream):
     h = hashlib.sha256()
-    with path.open('rb') as f:
-        for chunk in iter(lambda: f.read(1024*1024), b''):
-            h.update(chunk)
+    for chunk in iter(lambda: stream.read(1024*1024), b''):
+        h.update(chunk)
     return h.hexdigest()
 
 def pack(dump, output, workspace, *, schema=SCHEMA):
-    require(0 < dump.stat().st_size <= LIMIT, 'Размер дампа вне лимитов')
-    metadata = dict(product='Trace', format=1, pg=17, schema=schema, workspace=workspace,
-                    created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    sha256=digest(dump))
-    with zipfile.ZipFile(output, 'x', compression=zipfile.ZIP_STORED) as z:
-        z.writestr('manifest.json', json.dumps(metadata, sort_keys=True))
-        z.write(dump,'database.dump')
+    with open(dump, 'rb', opener=regular_file) as source:
+        size = os.fstat(source.fileno()).st_size
+        require(0 < size <= LIMIT, 'Размер дампа вне лимитов')
+        metadata = dict(product='Trace', format=1, pg=17, schema=schema, workspace=workspace,
+                        created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        sha256=stream_digest(source))
+        source.seek(0)
+        with open(output, 'xb', opener=regular_file) as archive, zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('manifest.json', json.dumps(metadata, sort_keys=True))
+            member = zipfile.ZipInfo('database.dump')
+            member.file_size = size
+            with z.open(member, 'w') as dest:
+                shutil.copyfileobj(source, dest, 1024*1024)
 
 def unique_object(pairs):
     result = {}
@@ -59,7 +103,7 @@ def unique_object(pairs):
     return result
 
 def unpack(source, target, *, max_schema=SCHEMA):
-    with zipfile.ZipFile(source) as z:
+    with open(source, 'rb', opener=regular_file) as archive, zipfile.ZipFile(archive) as z:
         require(sorted(z.namelist()) == ['database.dump','manifest.json'], 'Состав архива')
         require(all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist()),'Метод сжатия')
         require(z.getinfo('manifest.json').file_size <= 8192,'Размер манифеста')
@@ -76,9 +120,10 @@ def unpack(source, target, *, max_schema=SCHEMA):
         # Python 3.9 accepts exactly 3 or 6 fractional digits in fromisoformat.
         datetime.datetime.fromisoformat(utc_base + '.' + fraction.ljust(6, '0')[:6] + '+00:00')
         require(isinstance(m.get('workspace'), str) and WORKSPACE_ID.fullmatch(m['workspace']), 'Workspace ID')
-        with z.open('database.dump') as src, target.open('xb') as dst:
+        with z.open('database.dump') as src, open(target, 'x+b', opener=regular_file) as dst:
             shutil.copyfileobj(src,dst,1024*1024)
-        require(digest(target)==m.get('sha256'),'Неверная контрольная сумма')
+            dst.seek(0)
+            require(stream_digest(dst)==m.get('sha256'),'Неверная контрольная сумма')
         return m
 
 def atomic(path, value, *, create_only=False):
@@ -112,6 +157,7 @@ class Cluster:
         self.registry = storage_migrations.load(test_v2=schema_target == 2)
         self.migration_fail = migration_fail
         self.silent_errors = subprocess.DEVNULL
+        self.docker_host = None
         if testroot is None:
             require(profile in ('dev','prod'),'Неверный профиль')
             self.home = APP / ('Trace Dev' if profile=='dev' else 'Trace')
@@ -129,12 +175,17 @@ class Cluster:
 
     @contextlib.contextmanager
     def lock(self, shared=False):
-        with (self.home/'maintenance.lock').open('a') as f:
+        with open(self.home/'maintenance.lock', 'a', opener=regular_file) as f:
             fcntl.flock(f, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
             yield
 
     def compose(self,*args,data=None,stdin=None,stdout=None,stderr=None):
         env = dict(os.environ,TRACE_PORT=str(self.port),TRACE_ADMIN_FILE=str(self.admin))
+        if self.docker_host is not None:
+            for key in ('DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH',
+                        'COMPOSE_ENV_FILES'):
+                env.pop(key, None)
+            env.update(DOCKER_HOST=self.docker_host, COMPOSE_DISABLE_ENV_FILE='1')
         cmd = ['docker','compose','--project-name',self.project,'-f',str(ROOT/'infra/compose.yaml'),*args]
         timeout = COMPOSE_TIMEOUT
         if args[0] == 'up':
@@ -165,7 +216,7 @@ class Cluster:
 
     def state(self):
         try:
-            obj = json.loads(self.active.read_text())
+            obj = json.loads(read_limited(self.active, 1 << 20))
         except FileNotFoundError:
             raise ValueError(
                 'Отсутствует active.json. При целом томе запустите up для диагностики '
@@ -209,7 +260,7 @@ class Cluster:
     def recover(self, name):
         require(DATABASE_NAME.fullmatch(name), 'Недопустимое имя БД')
         require(not os.path.lexists(self.active), 'active.json уже существует')
-        require(self.admin.is_file() and self.password.is_file(), 'Отсутствуют локальные секреты')
+        self.check_secrets()
         require(name in self.databases(), 'Выбранная база отсутствует')
         try:
             workspace = self.verify(name, stderr=subprocess.DEVNULL)
@@ -221,15 +272,24 @@ class Cluster:
             raise ValueError('active.json уже существует') from None
         return workspace
 
+    def check_secrets(self):
+        try:
+            admin = read_limited(self.admin, 256).strip()
+            password = read_limited(self.password, 256).strip()
+        except FileNotFoundError:
+            raise ValueError('Отсутствуют локальные секреты') from None
+        require(admin and re.fullmatch('[a-f0-9]{64}', password), 'Неправильный формат секрета')
+        return password
+
     def start(self):
-        if os.path.lexists(self.active) or self.admin.exists() or self.password.exists():
-            require(self.admin.is_file() and self.password.is_file(),'Отсутствуют локальные секреты')
-        else:
+        if not any(os.path.lexists(path) for path in (self.active, self.admin, self.password)):
             for path in [self.admin,self.password]:
-                atomic(path,secrets.token_hex(32))
+                atomic(path,secrets.token_hex(32),create_only=True)
+        pw = self.check_secrets()
+        name = self.state()['database'] if os.path.lexists(self.active) else None
         self.compose('up','-d','--wait','--wait-timeout','120','db')
-        if os.path.lexists(self.active):
-            self.verify(self.state()['database'])
+        if name:
+            self.verify(name)
             return
         existing = self.databases()
         if existing:
@@ -241,8 +301,6 @@ class Cluster:
                 else:
                     print(f'{name}: workspace {workspace}', file=sys.stderr)
             raise ValueError('Есть базы без active.json. Укажите проверенную базу в recover --database.')
-        pw=self.password.read_text().strip()
-        require(re.fullmatch('[a-f0-9]{64}',pw),'Неправильный формат секрета')
         if not self.sql("SELECT 1 FROM pg_roles WHERE rolname='trace_app';",admin=True):
             self.sql("CREATE ROLE trace_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '"+pw+"';",admin=True)
         name=self.newdb()
@@ -261,7 +319,7 @@ class Cluster:
             except BlockingIOError:
                 stack.enter_context(self.lock(shared=True))
                 name = self.state()['database']
-                require(self.admin.is_file() and self.password.is_file(), 'Отсутствуют локальные секреты')
+                self.check_secrets()
                 if not self.compose('ps', '-a', '-q', 'db').strip():
                     raise BlockingIOError('Контейнер отсутствует, завершите Trace для db-up')
                 self.compose('up', '-d', '--no-recreate', '--wait', '--wait-timeout', '120', 'db')
@@ -276,14 +334,14 @@ class Cluster:
         folder.mkdir(parents=True,exist_ok=True,mode=0o700)
         with tempfile.TemporaryDirectory(dir=folder) as temp:
             dump=Path(temp)/'db'
-            with dump.open('xb') as dest:
+            with open(dump, 'xb', opener=regular_file) as dest:
                 self.compose('exec','-T','db','pg_dump','-U','trace_app','-d',name,
                              '--format=custom','--no-owner','--no-acl',stdout=dest)
             archive=Path(temp)/'bundle'
             pack(dump,archive,workspace,schema=schema)
             dump.unlink()
             unpack(archive,dump,max_schema=len(self.registry))
-            with archive.open('rb') as f: os.fsync(f.fileno())
+            with open(archive, 'rb', opener=regular_file) as f: os.fsync(f.fileno())
             stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%SZ')
             prefix = 'Trace-Auto-' if automatic else 'Trace-'
             result=folder/(prefix+stamp+'-'+secrets.token_hex(8)+'.tracebackup')
@@ -299,13 +357,13 @@ class Cluster:
         with tempfile.TemporaryDirectory(dir=self.home) as temp:
             dump=Path(temp)/'db'
             m=unpack(source,dump,max_schema=len(self.registry))
-            with dump.open('rb') as f, open(os.devnull,'wb') as sink:
+            with open(dump, 'rb', opener=regular_file) as f, open(os.devnull,'wb') as sink:
                 self.compose('exec','-T','db','pg_restore','--list',stdin=f,stdout=sink,stderr=self.silent_errors)
             if m['schema'] < len(self.registry):
                 automatic_backup.save(self, atomic)
             new=self.newdb()
             try:
-                with dump.open('rb') as f:
+                with open(dump, 'rb', opener=regular_file) as f:
                     self.compose('exec','-T','db','pg_restore','-U','trace_app','-d',new,
                          '--exit-on-error','--single-transaction','--no-owner','--no-acl',stdin=f,stderr=self.silent_errors)
                 schema, workspace = self.verify_metadata(new, stderr=self.silent_errors)
@@ -339,7 +397,9 @@ def main(argv=None, *, cluster_factory=Cluster):
     a=parser.parse_args(argv)
     if (a.action == 'recover') != (a.database is not None):
         parser.error('--database обязателен для recover и допустим только с ним')
+    endpoint = local_docker()
     c=cluster_factory(a.profile)
+    c.docker_host = endpoint
     if a.action=='up':
         c.up()
         return

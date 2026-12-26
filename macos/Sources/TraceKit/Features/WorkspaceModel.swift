@@ -145,7 +145,7 @@ public final class WorkspaceModel {
     public var smokeAccessibility = false
     #endif
     public private(set) var connection: Connection = .waiting {
-        didSet { sharedSearch.setScope(sharedSearchScope) }
+        didSet { updateSearchScope() }
     }
     public private(set) var hello: CoreHello?
     public private(set) var healthProblem: CoreProblem?
@@ -188,7 +188,7 @@ public final class WorkspaceModel {
     private var closing = false
     private var navigationEpoch = 0
     private(set) var switchingDatabase = false {
-        didSet { sharedSearch.setScope(sharedSearchScope) }
+        didSet { updateSearchScope() }
     }
 
     var sharedSearchScope: SharedSearchScope? {
@@ -196,6 +196,11 @@ public final class WorkspaceModel {
             return nil
         }
         return SharedSearchScope(workspace: workspace, database: health.database)
+    }
+
+    private func updateSearchScope() {
+        sharedSearch.setScope(sharedSearchScope)
+        capture.setContext(scope: sharedSearchScope, timeZone: focus.calendarZone.identifier)
     }
     private var lastAutomaticCheck: Date?
 
@@ -215,7 +220,7 @@ public final class WorkspaceModel {
         self.personal = PersonalModel(client: client)
         self.personalMeetings = MeetingModel(client: client, isPrivate: true)
         self.personalQuarter = QuarterModel(client: client, isPrivate: true)
-        self.capture = QuickEntryModel(api: client)
+        self.capture = QuickEntryModel(api: client, parser: EntryParser { try await client.parseEntry($0) })
         self.hotKey = QuickEntryHotKey(preferences: preferences, registrar: CarbonHotKeyRegistration())
         self.transfer = TransferModel(client: client, preferences: preferences)
         self.overview = OverviewModel(client: client)
@@ -229,7 +234,10 @@ public final class WorkspaceModel {
             .flatMap(TraceAppearance.init(rawValue:)) ?? .system
         inbox.onMutation = { [weak self] in self?.reminders.requestSync() }
         focus.onMutation = { [weak self] in self?.reminders.requestSync() }
-        focus.onTimeZoneChange = { [weak self] zone in self?.reminders.updateTimeZone(zone) }
+        focus.onTimeZoneChange = { [weak self] zone in
+            self?.reminders.updateTimeZone(zone)
+            self?.capture.setContext(scope: self?.sharedSearchScope, timeZone: zone.identifier)
+        }
         reminders.updateTimeZone(focus.calendarZone)
     }
 
@@ -553,6 +561,9 @@ public final class WorkspaceModel {
 
     func saveQuickEntry() async -> Bool {
         guard !closing, !transfer.busy, !isChecking, !switchingDatabase, !importBusy else { return false }
+        let previous = capture.appliedSuggestion
+        capture.setContext(scope: sharedSearchScope, timeZone: focus.calendarZone.identifier)
+        guard previous == capture.appliedSuggestion else { return false }
         let request = navigationEpoch
         guard let result = await capture.save() else { return false }
         if !result.isPrivate {

@@ -2,7 +2,7 @@ import os,sys,unittest,zipfile,tempfile,json,uuid,time,subprocess
 from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from db import pack,unpack,Cluster,atomic,choose_test_port
+from db import pack,unpack,Cluster,atomic,choose_test_port,main
 
 class Archive(unittest.TestCase):
     def setUp(self):
@@ -20,6 +20,86 @@ class Archive(unittest.TestCase):
         self.assertEqual(unpack(self.arc,dst)['workspace'],self.workspace)
         self.assertEqual(dst.read_bytes(),self.data.read_bytes())
 
+    def test_exclusive_private_files_independent_of_umask(self):
+        previous = os.umask(0o022)
+        try:
+            for mask in (0o022, 0o777):
+                os.umask(mask)
+                archive, dump = self.root / f'archive-{mask}', self.root / f'restored-{mask}'
+                pack(self.data, archive, self.workspace)
+                unpack(archive, dump)
+                for path in (archive, dump):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                with self.assertRaises(FileExistsError):
+                    pack(self.data, archive, self.workspace)
+                with self.assertRaises(FileExistsError):
+                    unpack(archive, dump)
+                self.assertEqual(dump.read_bytes(), self.data.read_bytes())
+        finally:
+            os.umask(previous)
+
+    def test_export_private_temporary_dump(self):
+        cluster = Cluster('test', self.root)
+        atomic(cluster.active, json.dumps({'database': 'trace_1234567890abcdef', 'history': []}))
+
+        def dump(*args, stdout):
+            self.assertEqual(args[3], 'pg_dump')
+            self.assertEqual(os.fstat(stdout.fileno()).st_mode & 0o777, 0o600)
+            stdout.write(self.data.read_bytes())
+
+        previous = os.umask(0o022)
+        try:
+            with patch.object(cluster, 'verify_metadata', return_value=(1, self.workspace)), \
+                    patch.object(cluster, 'compose', side_effect=dump):
+                archive = cluster.export(self.root)
+            self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(unpack(archive, self.root / 'verified')['workspace'], self.workspace)
+        finally:
+            os.umask(previous)
+
+    def test_reject_linked_inputs_and_lock(self):
+        cluster = Cluster('test', self.root)
+        link = self.root / 'linked'
+        link.symlink_to(self.arc)
+        with self.assertRaises((OSError, ValueError)):
+            unpack(link, self.root / 'out')
+        self.assertFalse((self.root / 'out').exists())
+        with self.assertRaises((OSError, ValueError)):
+            pack(link, self.root / 'new', self.workspace)
+        (self.root / 'maintenance.lock').symlink_to(self.data)
+        with self.assertRaises((OSError, ValueError)):
+            with cluster.lock():
+                pass
+        active = self.root / 'state'
+        active.write_text(json.dumps({'database': 'trace_1234567890abcdef', 'history': []}))
+        cluster.active.symlink_to(active)
+        with self.assertRaises((OSError, ValueError)):
+            cluster.state()
+        cluster.active.unlink()
+        cluster.active.write_bytes(active.read_bytes().ljust((1 << 20) + 1))
+        with self.assertRaises(ValueError):
+            cluster.state()
+
+    def test_secrets_checked_before_compose(self):
+        cluster = Cluster('test', self.root)
+        secret = self.root / 'synthetic'
+        secret.write_text('a' * 64)
+        for path in (cluster.admin, cluster.password):
+            for linked in (True, False):
+                with self.subTest(path=path.name, linked=linked):
+                    for item in (cluster.admin, cluster.password):
+                        item.unlink(missing_ok=True)
+                        item.write_bytes(secret.read_bytes())
+                    path.unlink()
+                    if linked:
+                        path.symlink_to(secret)
+                    else:
+                        path.write_text('a' * 64 + ' ' * 193)
+                    with patch.object(cluster, 'compose') as compose:
+                        with self.assertRaises((OSError, ValueError)):
+                            cluster.start()
+                        compose.assert_not_called()
+
     def test_invalid(self):
         for case in ['sha','size','member','format','schema','pg','product','workspace']:
             with self.subTest(case=case):
@@ -30,6 +110,51 @@ class Archive(unittest.TestCase):
                     z.writestr('database.dump',b'x' if case=='sha' else b'' if case=='size' else self.data.read_bytes())
                     if case=='member': z.writestr('../other','x')
                 with self.assertRaises(ValueError): unpack(self.root/'bad',self.root/case)
+
+    def test_cli_refuses_remote_docker_before_compose(self):
+        cluster = Cluster('test', self.root)
+        for host, endpoint in (('tcp://127.0.0.1:2375', 'unix:///local.sock'),
+                               ('', 'ssh://synthetic'), ('', 'unix://relative.sock')):
+            with self.subTest(host=host, endpoint=endpoint), \
+                    patch.dict(os.environ, {'DOCKER_HOST': host, 'DOCKER_CONTEXT': 'synthetic'}), \
+                    patch('db.subprocess.check_output', return_value=endpoint), \
+                    patch.object(cluster, 'compose') as compose:
+                with self.assertRaises(ValueError):
+                    main(['stop'], cluster_factory=lambda _: cluster)
+                compose.assert_not_called()
+
+    def test_cli_pins_socket_across_compose_calls(self):
+        cluster = Cluster('test', self.root)
+        endpoint = 'unix:///synthetic.sock'
+        fake = self.root / 'docker'
+        fake.write_text(
+            f'#!{sys.executable}\n'
+            'import json, os, sys\n'
+            'assert sys.argv[1] == "compose"\n'
+            'with open(os.environ["SYNTHETIC_LOG"], "a") as out:\n'
+            '    keys = ("DOCKER_HOST", "DOCKER_CONTEXT", "COMPOSE_DISABLE_ENV_FILE", "COMPOSE_ENV_FILES")\n'
+            '    print(json.dumps([os.environ.get(key) for key in keys]), file=out)\n'
+        )
+        fake.chmod(0o700)
+        log = self.root / 'calls'
+        (self.root / '.env').write_text('DOCKER_CONTEXT=other\nDOCKER_HOST=tcp://127.0.0.1:2375\n')
+        for path in (cluster.admin, cluster.password):
+            path.write_text('a' * 64)
+        atomic(cluster.active, json.dumps({'database': 'trace_1234567890abcdef', 'history': []}))
+
+        def verify(_):
+            os.environ.update(DOCKER_CONTEXT='changed', DOCKER_HOST='tcp://127.0.0.1:2375')
+            cluster.compose('ps')
+
+        with patch.dict(os.environ, dict(PATH=str(self.root), SYNTHETIC_LOG=str(log),
+                                         DOCKER_CONTEXT='synthetic', DOCKER_HOST='unix:///other.sock',
+                                         COMPOSE_ENV_FILES=str(self.root / '.env'))), \
+                patch('db.subprocess.check_output', return_value=endpoint + '\n') as inspect, \
+                patch.object(cluster, 'verify', side_effect=verify):
+            main(['up'], cluster_factory=lambda _: cluster)
+            inspect.assert_called_once()
+        self.assertEqual([json.loads(line) for line in log.read_text().splitlines()],
+                         [[endpoint, None, '1', None]] * 2)
 
     def test_compose_failure_preserves_captured_streams(self):
         cluster = Cluster('test', self.root)

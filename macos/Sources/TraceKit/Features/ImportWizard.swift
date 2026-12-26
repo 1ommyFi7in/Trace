@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -123,6 +124,38 @@ struct ImportWizard: View {
     private var title: String { summary ? "Импорт саммари встречи" : "Импорт из Obsidian" }
     private static let sourceLimit = 16 * 1024
 
+    static func readSummary(_ url: URL) throws -> String {
+        let descriptor = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
+        defer { Darwin.close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        guard info.st_size <= sourceLimit else { throw CocoaError(.fileReadTooLarge) }
+
+        // The file may grow after fstat. Read at most one byte past the limit.
+        var bytes = [UInt8](repeating: 0, count: sourceLimit + 1)
+        var total = 0
+        while total < bytes.count {
+            let count = bytes.withUnsafeMutableBytes { buffer in
+                Darwin.read(descriptor, buffer.baseAddress?.advanced(by: total), buffer.count - total)
+            }
+            if count == 0 { break }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { throw CocoaError(.fileReadUnknown) }
+            total += count
+        }
+        guard total <= sourceLimit else { throw CocoaError(.fileReadTooLarge) }
+        guard let text = String(bytes: bytes.prefix(total), encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        return text
+    }
+
     private static func sourceProblem(_ text: String) -> String? {
         if text.utf8.count > sourceLimit { return "Саммари превышает 16 КиБ. Сократите текст." }
         if text.utf8.contains(0) { return "Удалите нулевые байты из саммари." }
@@ -162,20 +195,22 @@ struct ImportWizard: View {
                         .accessibilityIdentifier("import-error")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.horizontal, TraceSpacing.panel)
+            .padding(.vertical, TraceSpacing.related)
             Divider()
             Form {
                 if let review {
                     preview(review)
                 } else {
                     if summary { meetingFields } else { vaultFields }
-                    TextField("Ключ источника", text: $sourceId, prompt: Text("Автоматически"))
-                    Text("При повторном импорте используйте тот же ключ. Он связывает записи с источником.")
-                        .foregroundStyle(.secondary)
+                    DisclosureGroup("Ключ для повторного импорта") {
+                        TextField("Ключ источника", text: $sourceId, prompt: Text("Автоматически"))
+                        Text("При повторном импорте используйте тот же ключ. Он связывает записи с источником.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .formStyle(.grouped)
+            .traceForm()
             .disabled(running)
             Divider()
             HStack {
@@ -209,7 +244,7 @@ struct ImportWizard: View {
                 }
             }
             .disabled(running)
-            .padding()
+            .padding(TraceSpacing.panel)
         }
         .frame(minWidth: 520, idealWidth: 620, minHeight: 440, idealHeight: 540)
         .interactiveDismissDisabled(running)
@@ -339,6 +374,7 @@ struct ImportWizard: View {
         panel.canChooseDirectories = !summary
         panel.canChooseFiles = summary
         if summary {
+            panel.resolvesAliases = false
             panel.allowedContentTypes = [.plainText, UTType(filenameExtension: "md") ?? .text]
         }
         panel.begin { response in
@@ -346,24 +382,17 @@ struct ImportWizard: View {
             error = nil
             if summary {
                 do {
-                    let file = try FileHandle(forReadingFrom: url)
-                    defer { try? file.close() }
-                    guard let data = try file.read(upToCount: Self.sourceLimit + 1),
-                          data.count <= Self.sourceLimit else {
-                        error = "Выберите текст UTF-8 размером до 16 КиБ."
-                        return
-                    }
-                    let text = String(decoding: data, as: UTF8.self)
-                    guard text.utf8.elementsEqual(data) else {
-                        error = "Файл должен содержать текст в кодировке UTF-8."
-                        return
-                    }
+                    let text = try Self.readSummary(url)
                     if let problem = Self.sourceProblem(text) {
                         error = problem
                         return
                     }
                     source = text
                     sourceFocused = true
+                } catch CocoaError.fileReadTooLarge {
+                    error = "Выберите текст UTF-8 размером до 16 КиБ."
+                } catch CocoaError.fileReadInapplicableStringEncoding {
+                    error = "Файл должен содержать текст в кодировке UTF-8."
                 } catch {
                     self.error = "Не удалось прочитать файл."
                 }

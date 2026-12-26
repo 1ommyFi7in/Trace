@@ -83,6 +83,9 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 	case "people.list", "people.get", "people.create", "people.update", "people.archive",
 		"projects.list", "projects.get", "projects.create", "projects.update", "projects.archive":
 		return s.directory(ctx, request)
+	case "entries.parse":
+		result, err := s.parseEntry(ctx, request.Params)
+		return result, recordsProblem(err), false
 	case "entries.create", "entries.list", "entries.get", "entries.update", "entries.complete", "entries.reopen":
 		return s.entries(ctx, request)
 	case "backup.export", "backup.inspect", "backup.restore", "backup.rollback", "backup.auto":

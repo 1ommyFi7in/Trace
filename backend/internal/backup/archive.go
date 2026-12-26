@@ -70,7 +70,7 @@ func newInspection(m Manifest) Inspection {
 // Read validates both ZIP members. If dst is supplied, it receives the same
 // verified dump bytes that are subsequently handed to pg_restore.
 func Read(ctx context.Context, path string, dst *os.File, expected string, maxSchema int) (Inspection, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Inspection{}, err
 	}

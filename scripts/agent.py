@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 QUEUE=sorted(Path('tasks').glob('[0-9][0-9]-*.md'))
 STATE=Path('.agent')
-LAST_TASK=20
+LAST_TASK=22
 def demand(ok,msg):
     if not ok: raise SystemExit(msg)
 def num(task): return task.name[:2]

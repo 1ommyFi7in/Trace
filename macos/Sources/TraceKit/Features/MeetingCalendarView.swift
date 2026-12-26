@@ -6,81 +6,141 @@ struct MeetingCalendarView: View {
     let create: (Date) -> Void
 
     @Environment(\.timeZone) private var zone
-    @State private var loaded: Request?
-    @State private var rows: [Date: [CalendarMeeting]] = [:]
-    @State private var error: String?
+    @State private var expanded = false
+    @State private var loaded: [MonthSnapshot] = []
     @State private var retry = 0
     @FocusState private var focusedDay: Date?
 
-    private struct Request: Equatable {
+    private struct Source: Equatable {
         let scope: SharedSearchScope?
-        let month: MeetingMonth
+        let entryChange: Int
         let retry: Int
+        let zone: TimeZone
+    }
+
+    private struct Request: Equatable {
+        let source: Source
+        let month: MeetingMonth
+    }
+
+    private struct MonthSnapshot {
+        let request: Request
+        let rows: [Date: [CalendarMeeting]]
+        let error: String?
+    }
+
+    private var source: Source {
+        Source(scope: model.sharedSearchScope, entryChange: model.entryChange, retry: retry, zone: zone)
     }
 
     private var month: MeetingMonth { MeetingMonth(containing: model.meetingCalendarDate, zone: zone) }
     private var calendar: Calendar { month.calendar }
     private var selected: Date { calendar.startOfDay(for: model.meetingCalendarDate) }
-    private var request: Request { Request(scope: model.sharedSearchScope, month: month, retry: retry) }
-    private var meetings: [Date: [CalendarMeeting]] { loaded == request ? rows : [:] }
-
-    var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                let wide = proxy.size.width >= 620
-                let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: TraceSpacing.section))
-                                  : AnyLayout(VStackLayout(alignment: .leading, spacing: TraceSpacing.related))
-                layout {
-                    VStack(alignment: .leading, spacing: TraceSpacing.related) {
-                        navigation
-                        grid
-                    }
-                    .tracePanel()
-                    .frame(maxWidth: wide ? 370 : .infinity)
-                    agenda
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxWidth: TraceSpacing.readingWidth, alignment: .top)
-                .padding(wide ? TraceSpacing.section : TraceSpacing.related)
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .traceSectionBackground(.pink)
-        .task(id: request) { [request] in
-            loaded = nil
-            rows = [:]
-            error = nil
-            guard request.scope != nil else { return }
-            do {
-                let meetings = try await model.client.calendarMeetings(in: request.month)
-                guard !Task.isCancelled, request == self.request else { return }
-                rows = meetings
-            } catch {
-                guard !Task.isCancelled, request == self.request else { return }
-                self.error = directoryMessage(error)
-            }
-            loaded = request
+    private var week: [Date] {
+        guard let start = calendar.dateInterval(of: .weekOfYear, for: selected)?.start else { return [selected] }
+        return (0..<7).compactMap { offset in
+            calendar.date(byAdding: .day, value: offset, to: start).map { calendar.startOfDay(for: $0) }
         }
     }
 
-    private var navigation: some View {
-        HStack(spacing: TraceSpacing.inline) {
+    private func visibleMonths(fullMonth: Bool) -> [MeetingMonth] {
+        var months = [month]
+        let interval = month.interval
+        if !fullMonth, let adjacent = week.first(where: { $0 < interval.start || $0 >= interval.end }) {
+            months.append(MeetingMonth(containing: adjacent, zone: zone))
+        }
+        return months
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 700
+            let fullMonth = wide || expanded
+            let source = self.source
+            let months = visibleMonths(fullMonth: fullMonth)
+            let snapshots = loaded.filter { $0.request.source == source }
+            let current = snapshots.first { $0.request.month == month }
+            let missing = months.first { candidate in
+                !snapshots.contains { $0.request.month == candidate }
+            }
+            let next = missing.map { Request(source: source, month: $0) }
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: TraceSpacing.section))
+                              : AnyLayout(VStackLayout(alignment: .leading, spacing: TraceSpacing.related))
+            ScrollView {
+                layout {
+                    VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                        navigation(wide: wide, fullMonth: fullMonth)
+                        grid(days: fullMonth ? month.days : week.map(Optional.some), snapshots: snapshots)
+                    }
+                    .frame(maxHeight: wide ? .infinity : nil, alignment: .topLeading)
+                    .tracePanel()
+                    .frame(maxWidth: wide ? 340 : .infinity)
+                    agenda(current: current, compact: !wide)
+                        .frame(maxHeight: wide ? .infinity : nil, alignment: .topLeading)
+                        .tracePanel()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: TraceSpacing.readingWidth, alignment: .top)
+                .padding(wide ? TraceSpacing.page : TraceSpacing.compact)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: source) { _, newSource in
+                loaded.removeAll { $0.request.source != newSource }
+            }
+            .task(id: next) {
+                if let next, next.source.scope != nil { await load(next) }
+            }
+        }
+        .traceSectionBackground()
+    }
+
+    private func load(_ request: Request) async {
+        guard !Task.isCancelled, request.source == source else { return }
+        let snapshot: MonthSnapshot
+        do {
+            let rows = try await model.client.calendarMeetings(in: request.month)
+            snapshot = MonthSnapshot(request: request, rows: rows, error: nil)
+        } catch {
+            snapshot = MonthSnapshot(request: request, rows: [:], error: directoryMessage(error))
+        }
+        guard !Task.isCancelled, request.source == source else { return }
+        // Сохраняем другой месяц видимой недели, даже если он загружен раньше остальных.
+        let previous = loaded.filter { $0.request.source == request.source && $0.request.month != request.month }
+        let weekMonths = visibleMonths(fullMonth: false)
+        let retained = previous.first { weekMonths.contains($0.request.month) } ?? previous.last
+        loaded = [retained, snapshot].compactMap { $0 }
+    }
+
+    private func navigation(wide: Bool, fullMonth: Bool) -> some View {
+        HStack(spacing: 6) {
             Text(format(month.interval.start, "LLLL yyyy").capitalized)
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .smokeRenderedLabel("calendar-month")
+                .layoutPriority(1)
             Spacer(minLength: 0)
+            if !wide {
+                Button(expanded ? "Неделя" : "Месяц") { expanded.toggle() }
+                    .traceAction()
+                    .help(expanded ? "Показать выбранную неделю" : "Показать весь месяц")
+                    .smokeRenderedLabel("calendar-period")
+            }
             Button("Сегодня") { select(Date()) }
                 .traceAction()
                 .smokeRenderedLabel("calendar-today")
-            monthButton(-1, title: "Предыдущий месяц", marker: "calendar-prev")
-            monthButton(1, title: "Следующий месяц", marker: "calendar-next")
+            periodButton(-1, fullMonth: fullMonth, marker: "calendar-prev")
+            periodButton(1, fullMonth: fullMonth, marker: "calendar-next")
         }
     }
 
-    private func monthButton(_ offset: Int, title: String, marker: String) -> some View {
-        Button(title, systemImage: offset < 0 ? "chevron.left" : "chevron.right") {
-            if let day = calendar.date(byAdding: .month, value: offset, to: selected) { select(day) }
+    private func periodButton(_ offset: Int, fullMonth: Bool, marker: String) -> some View {
+        let title = fullMonth
+            ? (offset < 0 ? "Предыдущий месяц" : "Следующий месяц")
+            : (offset < 0 ? "Предыдущая неделя" : "Следующая неделя")
+        return Button(title, systemImage: offset < 0 ? "chevron.left" : "chevron.right") {
+            let component: Calendar.Component = fullMonth ? .month : .day
+            let step = fullMonth ? offset : offset * 7
+            if let day = calendar.date(byAdding: component, value: step, to: selected) { select(day) }
         }
         .labelStyle(.iconOnly)
         .traceAction()
@@ -88,15 +148,18 @@ struct MeetingCalendarView: View {
         .smokeRenderedLabel(marker)
     }
 
-    private var grid: some View {
-        let days = month.days
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), spacing: 3) {
+    private func grid(days: [Date?], snapshots: [MonthSnapshot]) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 7), spacing: 3) {
             ForEach(["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], id: \.self) { day in
                 Text(day).font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }
             ForEach(days.indices, id: \.self) { index in
-                if let day = days[index] { dayButton(day) }
-                else { Color.clear.accessibilityHidden(true) }
+                if let day = days[index] {
+                    let count = snapshots.compactMap { $0.rows[day]?.count }.first ?? 0
+                    dayButton(day, count: count)
+                } else {
+                    Color.clear.accessibilityHidden(true)
+                }
             }
         }
         .onKeyPress(.leftArrow) { move(-1) }
@@ -105,12 +168,14 @@ struct MeetingCalendarView: View {
         .onKeyPress(.downArrow) { move(7) }
     }
 
-    private func dayButton(_ day: Date) -> some View {
+    private func dayButton(_ day: Date, count: Int) -> some View {
         let active = day == selected
         let today = calendar.isDateInToday(day)
-        let count = meetings[day]?.count ?? 0
-        let shape = RoundedRectangle(cornerRadius: 9)
-        return Button { select(day) } label: {
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
+        return Button {
+            select(day)
+            expanded = false
+        } label: {
             VStack(spacing: 2) {
                 Text("\(calendar.component(.day, from: day))")
                     .font(.body.weight(active || today ? .semibold : .regular))
@@ -121,13 +186,13 @@ struct MeetingCalendarView: View {
                 }
                 .frame(height: 4)
             }
-            .foregroundStyle(active ? Color.white : today ? TraceTheme.accent : .primary)
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .background(shape.fill(active ? TraceTheme.accent : Color.clear))
+            .foregroundStyle(today ? TraceTheme.accent : .primary)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .traceSelection(selected: active)
             .overlay(shape.strokeBorder(today && !active ? TraceTheme.accent : .clear))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
         .focused($focusedDay, equals: day)
         .accessibilityLabel(format(day, "d MMMM yyyy"))
         .accessibilityValue("Встреч — \(count)" + (today ? ", сегодня" : ""))
@@ -148,62 +213,82 @@ struct MeetingCalendarView: View {
         return .handled
     }
 
-    private var agenda: some View {
-        VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            HStack {
-                Text(format(selected, "d MMMM"))
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
+    private func agenda(current: MonthSnapshot?, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            HStack(spacing: TraceSpacing.inline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(format(selected, "d MMMM"))
+                        .font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(calendar.isDateInToday(selected) ? "Сегодня · " + format(selected, "EEEE")
+                                                         : format(selected, "EEEE").capitalized)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
                 Button("Новая встреча", systemImage: "plus") { create(selected) }
                     .traceAction(primary: true)
-                    .disabled(request.scope == nil)
+                    .disabled(source.scope == nil)
                     .smokeRenderedLabel("calendar-new")
             }
             if case .unavailable(let message) = model.connection {
                 WorkspaceConnectionRecovery(model: model, message: message, dataID: "calendar-open-data")
-            } else if request.scope == nil {
+            } else if source.scope == nil {
                 ProgressView("Открываем хранилище…").controlSize(.small)
-            } else if loaded != request {
+            } else if current == nil {
                 ProgressView("Загружаем встречи…").controlSize(.small)
-            } else if let error {
+            } else if let error = current?.error {
                 TraceNotice(message: error)
                 Button("Повторить") { retry += 1 }
-            } else if let items = meetings[selected] {
-                ForEach(items) { item in
-                    Button {
-                        openEntry(EntryDestination(sharedID: item.id, completed: item.completed))
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: TraceSpacing.related) {
-                            Text(focusDate(item.at).map { format($0, "HH:mm") } ?? "")
-                                .monospacedDigit().fontWeight(.medium)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(TraceMarkdown.summary(item.title.isEmpty ? "Встреча" : item.title))
-                                    .lineLimit(2)
-                                if let project = item.projectTitle {
-                                    Label(project, systemImage: "folder").lineLimit(1)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                if !item.scheduled {
-                                    Text("По времени создания").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
+            } else if let items = current?.rows[selected] {
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        meetingRow(item, compact: compact)
+                        if item.id != items.last?.id { Divider() }
                     }
-                    .buttonStyle(.plain)
-                    .smokeRenderedLabel("calendar-entry:" + item.id.uuidString)
-                    Divider()
                 }
             } else {
                 Text("Встреч на этот день нет").foregroundStyle(.secondary)
             }
         }
-        .tracePanel()
+    }
+
+    private func meetingRow(_ item: CalendarMeeting, compact: Bool) -> some View {
+        Button {
+            openEntry(EntryDestination(sharedID: item.id, completed: item.completed))
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: TraceSpacing.related) {
+                Text(focusDate(item.at).map { format($0, "HH:mm") } ?? "")
+                    .font(.body.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(TraceTheme.accent)
+                    .frame(width: 44, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(TraceMarkdown.summary(item.title.isEmpty ? "Встреча" : item.title))
+                        .font(.body.weight(.medium))
+                        .lineLimit(2)
+                    if let project = item.projectTitle {
+                        Label(project, systemImage: "folder").lineLimit(1)
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if !item.scheduled {
+                        Text("По времени создания").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, compact ? 7 : 10)
+            .padding(.trailing, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .accessibilityElement(children: .combine)
+        .smokeRenderedLabel("calendar-entry:" + item.id.uuidString)
     }
 
     private func format(_ date: Date, _ pattern: String) -> String {

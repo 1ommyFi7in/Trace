@@ -21,9 +21,17 @@ enum TraceSpacing {
     static let iconRail: CGFloat = 22
     static let inline: CGFloat = 8
     static let related: CGFloat = 12
+    static let panel: CGFloat = 16
+    static let compact: CGFloat = 16
     static let section: CGFloat = 20
     static let page: CGFloat = 24
     static let readingWidth: CGFloat = 840
+}
+
+enum TraceRadius {
+    static let panel: CGFloat = 18
+    static let editor: CGFloat = 14
+    static let row: CGFloat = 10
 }
 
 struct TraceControlStyle: ViewModifier {
@@ -88,14 +96,26 @@ extension View {
             .tint(primary ? TraceTheme.accent : nil)
     }
 
-    func tracePage() -> some View {
+    func tracePage(padding: CGFloat = TraceSpacing.page) -> some View {
         frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)
-            .padding(TraceSpacing.page)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    func traceReadingBackground() -> some View {
-        background(Color(nsColor: .windowBackgroundColor))
+    func traceForm() -> some View {
+        formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+    }
+
+    func traceRecordList() -> some View {
+        listStyle(.inset)
+            .scrollContentBackground(.hidden)
+    }
+
+    func traceRecordRow() -> some View {
+        padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
     }
 
     func traceEditor(focused: Bool = false) -> some View {
@@ -116,12 +136,13 @@ private struct TraceEditor: ViewModifier {
         #else
         let increasedContrast = contrast == .increased
         #endif
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.editor, style: .continuous)
         return content
             .scrollContentBackground(.hidden)
             .padding(TraceSpacing.inline)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color(nsColor: .textBackgroundColor), in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
+                shape
                     .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor),
                                   lineWidth: focused || increasedContrast ? 2 : 1)
                     .allowsHitTesting(false)
@@ -193,14 +214,18 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
             let size = geometry.size
             let wide = size.width >= 720
             let showDetail = detailPresented && hasDetail
-            let listWidths = 230...max(230, min(size.width - 419, size.width * 0.44))
+            let inset = TraceSpacing.related
+            let availableWidth = max(0, size.width - 2 * inset)
+            let minimumDetailWidth: CGFloat = 410
+            let listWidths = 230...max(230, min(availableWidth - minimumDetailWidth - inset, availableWidth * 0.44))
             let listWidth = min(max(preferredListWidth ?? min(size.width * 0.34, 315),
                                     listWidths.lowerBound), listWidths.upperBound)
             HStack(spacing: 0) {
                 if wide || !showDetail {
                     records()
-                        .frame(width: wide ? listWidth : size.width)
+                        .frame(width: wide ? listWidth : availableWidth)
                         .frame(maxHeight: .infinity, alignment: .top)
+                        .traceSurface()
                 }
                 if wide {
                     TraceRecordDivider(width: listWidth, bounds: listWidths) { preferredListWidth = $0 }
@@ -214,6 +239,7 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
                         detail()
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
+                    .traceSurface()
                     .onAppear {
                         if !wide {
                             if let onCompactOpen { onCompactOpen() }
@@ -227,6 +253,7 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
                     }
                 }
             }
+            .padding(inset)
             .frame(width: size.width, height: size.height)
             .onChange(of: wide, initial: true) { _, wide in onWidthClassChange?(wide) }
         }
@@ -249,7 +276,6 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
             }
         }
         .padding(TraceSpacing.related)
-        .background(TraceTheme.paper)
     }
 
     private func goBack() {
@@ -270,7 +296,9 @@ private struct TraceRecordDivider: View {
         Rectangle()
             .fill(focused ? Color.accentColor : Color(nsColor: .separatorColor))
             .frame(width: focused ? 2 : 1)
-            .frame(width: 9)
+            .frame(height: 36)
+            .frame(width: TraceSpacing.related)
+            .frame(maxHeight: .infinity)
             .background(TraceResizeCursor())
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -324,7 +352,6 @@ enum TraceTheme {
     static let accent = Color.indigo
     static let ocean = Color.teal
     static let paper = Color(nsColor: .controlBackgroundColor)
-    static let canvas = Color(nsColor: .windowBackgroundColor)
 
     static func tint(for section: WorkspaceSection) -> Color {
         switch section {
@@ -389,25 +416,64 @@ struct TraceSectionHeading: View {
 }
 
 extension View {
-    func tracePanel(padding: CGFloat = TraceSpacing.related) -> some View {
+    func tracePanel(padding: CGFloat = TraceSpacing.panel) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(padding)
-            .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: 12))
+            .traceSurface()
+    }
+
+    func traceSurface() -> some View {
+        modifier(TraceSurface())
+    }
+
+    func traceSelection(selected: Bool, hovered: Bool = false) -> some View {
+        modifier(TraceSelection(selected: selected, hovered: hovered))
+    }
+
+    func traceSectionBackground() -> some View {
+        background(TraceCanvas())
+    }
+}
+
+private struct TraceCanvas: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        TraceTheme.paper
+            .overlay(Color.black.opacity(scheme == .dark ? 0.20 : 0.035))
+    }
+}
+
+private struct TraceSurface: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.panel, style: .continuous)
+        return content
+            .background(TraceTheme.paper, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(.separator.opacity(0.42))
+                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.7 : 0.12),
+                                   lineWidth: contrast == .increased ? 2 : 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
     }
+}
 
-    func traceSectionBackground(_ tint: Color = TraceTheme.accent) -> some View {
-        background {
-            TraceTheme.canvas
-                .overlay(alignment: .top) {
-                    LinearGradient(colors: [tint.opacity(0.055), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 360)
-                }
-                .ignoresSafeArea()
+private struct TraceSelection: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let selected: Bool
+    let hovered: Bool
+
+    func body(content: Content) -> some View {
+        content.background {
+            let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
+            if selected {
+                shape.fill(TraceTheme.accent.opacity(contrast == .increased ? 0.24 : 0.16))
+                shape.strokeBorder(TraceTheme.accent.opacity(contrast == .increased ? 0.85 : 0.35))
+            } else if hovered {
+                shape.fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ struct QuarterView: View {
     @State private var confirmPrivate = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: TraceSpacing.related) {
             TraceSectionHeading("Период отчёта", symbol: "calendar.badge.clock", tint: .cyan)
             TraceChoiceRow(spacing: TraceSpacing.related) {
                 Picker("Квартал", selection: $model.period.quarter) {
@@ -54,8 +54,8 @@ struct QuarterView: View {
                         }
                     }
                 }
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
+                .traceRecordList()
+                .traceSurface()
             }
             TraceChoiceRow {
                 if model.cursor != nil {
@@ -78,7 +78,7 @@ struct QuarterView: View {
             }
         }
         .padding(TraceSpacing.section)
-        .traceSectionBackground(.cyan)
+        .traceSectionBackground()
         .task { await model.load() }
         .onChange(of: model.period) { _, _ in Task { await model.load() } }
         .sheet(isPresented: $showPreview) {
@@ -128,7 +128,7 @@ struct QuarterView: View {
                 Button("Закрыть") { showPreview = false }
             }
         }
-        .padding(19)
+        .padding(TraceSpacing.section)
         .frame(minWidth: 500, minHeight: 330)
     }
 

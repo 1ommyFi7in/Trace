@@ -20,6 +20,17 @@ public struct QuickEntryView: View {
                                 onEscape: close)
                 .id(editorSession)
                 .disabled(draft.saving || draft.awaitingConfirmation)
+            if let suggestion = draft.suggestion, suggestion.hasDetails {
+                EntrySuggestionView(suggestion: suggestion, isPrivate: draft.draft.isPrivate,
+                                    applied: draft.appliedSuggestion, timeZone: workspace.focus.calendarZone.identifier,
+                                    apply: { choice in
+                                        if suggestion == draft.suggestion { draft.applySuggestion(choice) }
+                                    }, clear: draft.clearSuggestion)
+                    .id(draft.parser?.generation)
+                    .disabled(draft.saving || draft.awaitingConfirmation)
+            } else if draft.parser?.failed == true && !draft.awaitingConfirmation {
+                Text("Разбор недоступен. Можно сохранить текст.").font(.caption).foregroundStyle(.secondary)
+            }
             if let error = draft.error {
                 TraceNotice(message: error)
                     .accessibilityIdentifier("quick-entry-error")
@@ -40,6 +51,10 @@ public struct QuickEntryView: View {
         .traceSectionBackground()
         .frame(minWidth: 430, minHeight: 265)
         .onAppear { editorSession = UUID() }
+        .task(id: draft.parser?.generation) { await draft.parser?.parse() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            draft.setContext(scope: workspace.sharedSearchScope, timeZone: workspace.focus.calendarZone.identifier)
+        }
         .onExitCommand(perform: close)
         .confirmationDialog("Отменить ввод и очистить черновик?", isPresented: $confirmDiscard) {
             Button("Очистить черновик", role: .destructive) {

@@ -8,35 +8,14 @@ enum MeetingDestination: Equatable {
 
 struct MeetingView: View {
     @Bindable var model: MeetingModel
+    var scope: SharedSearchScope? = nil
     var destination: Binding<MeetingDestination?>? = nil
     var openPeople: (() -> Void)? = nil
     var openEntry: (TraceEntry) -> Void
-    @State private var draft = MeetingDraft()
-    @State private var editing = false
-    @State private var participantsVisible = false
-    @State private var saving = false
-
-    @State private var originalProject: UUID?
-    @State private var invitedPerson: TracePerson?
-    @State private var initialDate: Date?
-    @State private var confirmDiscard = false
-    @State private var pendingActionRemoval: UUID?
-
-    private var hasDraft: Bool {
-        !draft.body.isEmpty || draft.projectId != originalProject || !draft.otherPeople.isEmpty ||
-            !draft.actions.isEmpty || draft.dueAt != initialDate ||
-            (initialDate != nil && (invitedPerson != nil || draft.isProjectMeeting))
-    }
+    @State private var form: MeetingForm?
 
     private var agendaGroups: [AgendaGroup] {
         AgendaGroup.allCases.filter { !model.groups[$0, default: []].isEmpty }
-    }
-
-    private var formPeople: [TracePerson] {
-        if let invitedPerson, !model.people.contains(where: { $0.id == invitedPerson.id }) {
-            return [invitedPerson] + model.people
-        }
-        return model.people
     }
 
     var body: some View {
@@ -50,14 +29,16 @@ struct MeetingView: View {
             .tracePage()
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .traceSectionBackground(.pink)
-        .task { if !editing && destination?.wrappedValue == nil { await reload() } }
+        .traceSectionBackground()
+        .task { if form == nil && destination?.wrappedValue == nil { await reload() } }
         .onChange(of: destination?.wrappedValue, initial: true) { _, _ in openDestination() }
-        .sheet(isPresented: $editing, onDismiss: openDestination) { editor }
+        .sheet(item: $form, onDismiss: openDestination) { form in
+            MeetingEditor(model: model, form: form, scope: scope)
+        }
     }
 
     private func openDestination() {
-        guard !editing, !model.isPrivate, let target = destination?.wrappedValue else { return }
+        guard form == nil, !model.isPrivate, let target = destination?.wrappedValue else { return }
         destination?.wrappedValue = nil
         switch target {
         case .person(let person):
@@ -180,17 +161,58 @@ struct MeetingView: View {
 
     private func openForm(projectMeeting: Bool, project: TraceProject? = nil, person: TracePerson? = nil,
                           date: Date? = nil) {
-        draft = MeetingDraft()
-        initialDate = date
+        var draft = MeetingDraft()
         draft.dueAt = date
-        invitedPerson = person
-        pendingActionRemoval = nil
         draft.isProjectMeeting = projectMeeting
         draft.projectId = project?.id
-        originalProject = project?.id
-        participantsVisible = projectMeeting
         model.prepareForm(project: project)
-        editing = true
+        form = MeetingForm(draft: draft, person: person)
+    }
+}
+
+private struct MeetingForm: Identifiable {
+    let draft: MeetingDraft
+    let person: TracePerson?
+    var id: UUID { draft.id }
+}
+
+private struct MeetingEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.timeZone) private var timeZone
+    @Bindable var model: MeetingModel
+    let scope: SharedSearchScope?
+    @State private var draft: MeetingDraft
+    @State private var participantsVisible: Bool
+    @State private var invitedPerson: TracePerson?
+    private let originalProject: UUID?
+    private let initialDate: Date?
+    @State private var saving = false
+    @State private var confirmDiscard = false
+    @State private var pendingActionRemoval: UUID?
+    @State private var applying = false
+    @State private var automatic = MeetingSuggestion()
+
+    init(model: MeetingModel, form: MeetingForm, scope: SharedSearchScope?) {
+        self.model = model
+        self.scope = scope
+        _draft = State(initialValue: form.draft)
+        _participantsVisible = State(initialValue: form.draft.isProjectMeeting)
+        _invitedPerson = State(initialValue: form.person)
+        originalProject = form.draft.projectId
+        initialDate = form.draft.dueAt
+    }
+
+    private var hasDraft: Bool {
+        !draft.body.isEmpty || draft.projectId != originalProject || !draft.otherPeople.isEmpty ||
+            !draft.actions.isEmpty || draft.dueAt != initialDate ||
+            (initialDate != nil && (invitedPerson != nil || draft.isProjectMeeting))
+    }
+
+    private var formPeople: [TracePerson] {
+        if let invitedPerson, !model.people.contains(where: { $0.id == invitedPerson.id }) {
+            return [invitedPerson] + model.people
+        }
+        return model.people
     }
 
     private var canSave: Bool {
@@ -204,7 +226,7 @@ struct MeetingView: View {
         return invitedPerson ?? model.people.first { $0.id == model.person }
     }
 
-    private var editor: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text(model.isPrivate ? "Личная встреча" : draft.isProjectMeeting ? "Встреча по проекту" : "Общая встреча 1:1")
                 .font(.title2.weight(.semibold))
@@ -220,6 +242,9 @@ struct MeetingView: View {
                     if draft.isProjectMeeting { projectPicker }
                     TraceMarkdownEditor(text: $draft.body, label: initialDate == nil ? "Итоги встречи" : "Тема и заметки", minHeight: 72,
                                         accessibilityID: "meeting-body")
+                    if initialDate != nil, let suggestion = model.parser.suggestion {
+                        suggestionRow(suggestion)
+                    }
                     DisclosureGroup(draft.isProjectMeeting ? "Участники" : "Другие участники", isExpanded: $participantsVisible) {
                         ForEach(formPeople.filter {
                             $0.id != primaryPerson?.id && $0.archivedAt == nil
@@ -227,6 +252,7 @@ struct MeetingView: View {
                             Toggle(isOn: Binding(
                                 get: { draft.otherPeople.contains(person.id) },
                                 set: { added in
+                                    automatic.editedPeople.insert(person.id)
                                     if added { draft.otherPeople.insert(person.id) }
                                     else { draft.otherPeople.remove(person.id) }
                                 }
@@ -270,7 +296,7 @@ struct MeetingView: View {
                 .padding(.trailing, 5)
             }
             .frame(maxHeight: 410)
-            .disabled(saving)
+            .disabled(saving || applying)
             if let error = model.error { TraceNotice(message: error) }
             if let error = model.formError {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
@@ -279,7 +305,7 @@ struct MeetingView: View {
                 Spacer()
                 Button("Отмена") {
                     if hasDraft { confirmDiscard = true }
-                    else { editing = false }
+                    else { dismiss() }
                 }
                 .keyboardShortcut(.cancelAction)
                 .disabled(saving)
@@ -290,7 +316,7 @@ struct MeetingView: View {
                     let submitted = draft
                     let person = invitedPerson
                     Task {
-                        if await model.create(submitted, invitedPerson: person) { editing = false }
+                        if await model.create(submitted, invitedPerson: person) { dismiss() }
                         saving = false
                     }
                 }
@@ -299,11 +325,11 @@ struct MeetingView: View {
                 .smokeRenderedLabel(canSave ? "meeting-save" : "meeting-save-disabled")
             }
         }
-        .padding(21)
+        .padding(TraceSpacing.section)
         .frame(minWidth: 460, minHeight: 335)
         .interactiveDismissDisabled(saving || hasDraft)
         .confirmationDialog("Удалить черновик встречи?", isPresented: $confirmDiscard) {
-            Button("Удалить черновик", role: .destructive) { editing = false }
+            Button("Удалить черновик", role: .destructive) { dismiss() }
             Button("Продолжить", role: .cancel) {}
         }
         .alert("Удалить действие из встречи?", isPresented: Binding(
@@ -314,17 +340,70 @@ struct MeetingView: View {
             Button("Оставить действие", role: .cancel) {}
         }
         .task(id: draft.isProjectMeeting) { await model.loadFormOptions(includeProjects: draft.isProjectMeeting) }
+        .onChange(of: draft.body, initial: true) { updateParser() }
+        .onChange(of: scope) { updateParser() }
+        .onChange(of: timeZone.identifier) { updateParser() }
+        .onChange(of: model.parser.generation) {
+            automatic.clear(draft: &draft, invited: &invitedPerson)
+        }
+        .onDisappear { model.parser.update(.init(), scope: nil, timeZone: timeZone.identifier) }
+        .task(id: model.parser.generation) {
+            if initialDate != nil { await model.parser.parse() }
+        }
+    }
+
+    private func updateParser() {
+        guard initialDate != nil else { return }
+        model.parser.update(CaptureDraft(body: draft.body), scope: scope, timeZone: timeZone.identifier)
+    }
+
+    @ViewBuilder private func suggestionRow(_ suggestion: EntrySuggestion) -> some View {
+        let labels = [suggestion.project?.name, suggestion.dateTime] + suggestion.people.map(\.name)
+        let content = labels.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        if !content.isEmpty {
+            HStack {
+                Text(verbatim: content)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Применить") {
+                    applying = true
+                    Task {
+                        defer { applying = false }
+                        await apply(suggestion)
+                    }
+                }
+                .disabled(model.busy || (suggestion.dueAt == nil && suggestion.project == nil && suggestion.people.isEmpty))
+                .accessibilityIdentifier("meeting-apply")
+                .smokeRenderedLabel("meeting-apply")
+            }
+            .font(.callout)
+        }
+        ForEach(suggestion.warnings.indices, id: \.self) { index in
+            Text(verbatim: suggestion.warnings[index]).font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private func apply(_ suggestion: EntrySuggestion) async {
+        guard let people = await model.resolve(suggestion), model.parser.suggestion == suggestion else { return }
+        automatic.apply(suggestion, people: people, draft: &draft, invited: &invitedPerson)
+        participantsVisible = draft.isProjectMeeting || !draft.otherPeople.isEmpty
     }
 
     private func calendarOptions(_ date: Binding<Date>) -> some View {
-        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+        let selection = Binding(get: { date.wrappedValue }, set: {
+            date.wrappedValue = $0
+            automatic.editedDate = true
+        })
+        return VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             HStack {
-                DatePicker("Дата", selection: date, displayedComponents: .date)
+                DatePicker("Дата", selection: selection, displayedComponents: .date)
                     .smokeRenderedLabel("meeting-date")
-                DatePicker("Время", selection: date, displayedComponents: .hourAndMinute)
+                DatePicker("Время", selection: selection, displayedComponents: .hourAndMinute)
                     .smokeRenderedLabel("meeting-time")
             }
             Picker("Формат", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
+                automatic.editedFormat = true
                 draft.isProjectMeeting = project
                 draft.projectId = nil
                 invitedPerson = nil
@@ -337,6 +416,7 @@ struct MeetingView: View {
             .smokeRenderedLabel("meeting-kind")
             if !draft.isProjectMeeting {
                 Picker("Собеседник", selection: Binding(get: { invitedPerson?.id }, set: { id in
+                    automatic.editedFormat = true
                     invitedPerson = model.people.first { $0.id == id }
                     if let id { draft.otherPeople.remove(id) }
                 })) {
@@ -362,7 +442,10 @@ struct MeetingView: View {
 
     private var projectPicker: some View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-            Picker("Проект", selection: $draft.projectId) {
+            Picker("Проект", selection: Binding(get: { draft.projectId }, set: {
+                draft.projectId = $0
+                automatic.editedFormat = true
+            })) {
                 Text("Выберите проект в работе").tag(UUID?.none)
                 ForEach(model.projects) { project in
                     Text(project.pickerLabel(in: model.projects)).tag(Optional(project.id))

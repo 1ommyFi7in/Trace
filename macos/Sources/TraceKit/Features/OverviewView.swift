@@ -13,28 +13,28 @@ struct OverviewView: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 640 || geometry.size.height < 520
+            let inset = compact ? TraceSpacing.compact : TraceSpacing.page
+            let width = min(geometry.size.width - 2 * inset, TraceSpacing.readingWidth)
             ScrollView {
                 VStack(alignment: .leading, spacing: compact ? TraceSpacing.related : TraceSpacing.section) {
-                    heading(compact: compact)
+                    header(width: width)
                     switch model.connection {
                     case .waiting, .checking:
                         ProgressView("Открываем хранилище…").controlSize(.small)
                     case .unavailable(let message):
                         unavailable(message)
                     case .connected:
-                        quickActions
                         priorities(compact: compact)
-                        Divider()
                         recent(compact: compact)
                     }
                 }
                 .frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)
-                .padding(.horizontal, compact ? 16 : TraceSpacing.page)
+                .padding(.horizontal, inset)
                 .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .traceReadingBackground()
+        .traceSectionBackground()
         .onAppear(perform: refresh)
         .onDisappear { model.overview.hide() }
         .onChange(of: model.overviewDatabase) { _, _ in refresh() }
@@ -66,25 +66,61 @@ struct OverviewView: View {
             : Color(red: 0.67, green: 0.23, blue: 0.25)
     }
 
-    private func heading(compact: Bool) -> some View {
-        TimelineView(.periodic(from: .now, by: 60)) { clock in
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Ваш день")
-                    .font(.system(size: compact ? 27 : 36, weight: .bold, design: .rounded))
-                    .accessibilityAddTraits(.isHeader)
-                    .smokeRenderedLabel("layout-overview-title")
-                Text(Self.calendarDate(clock.date, zone: model.focus.calendarZone))
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.94))
-                    .smokeRenderedLabel("layout-overview-date")
+    private func header(width: CGFloat) -> some View {
+        let wide = width >= 760
+        let layout = wide
+            ? AnyLayout(HStackLayout(alignment: .center, spacing: TraceSpacing.related))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: TraceSpacing.related))
+        return layout {
+            TimelineView(.periodic(from: .now, by: 60)) { clock in
+                let zone = model.focus.calendarZone
+                HStack(spacing: TraceSpacing.related) {
+                    calendarLeaf(clock.date, zone: zone)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Ваш день")
+                            .font(.title.weight(.bold))
+                            .accessibilityAddTraits(.isHeader)
+                            .smokeRenderedLabel("layout-overview-title")
+                        Text(Self.calendarDate(clock.date, zone: zone))
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .smokeRenderedLabel("layout-overview-date")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if case .connected = model.connection {
+                if wide {
+                    HStack(spacing: TraceSpacing.inline) { quickActions }
+                        .controlSize(.large)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    TraceChoiceRow { quickActions }
+                        .controlSize(.regular)
+                }
             }
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, compact ? 16 : TraceSpacing.page)
-        .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { OverviewLandscape(night: scheme == .dark) }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func calendarLeaf(_ date: Date, zone: TimeZone) -> some View {
+        let parts = Self.calendarParts(date, zone: zone)
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
+        return VStack(spacing: 0) {
+            Text(parts.weekday.uppercased())
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 17)
+                .background(TraceTheme.accent)
+            Text(parts.day)
+                .font(.title2.weight(.semibold))
+                .monospacedDigit()
+                .frame(maxHeight: .infinity)
+        }
+        .frame(width: 52, height: 54)
+        .background(TraceTheme.paper)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(TraceTheme.accent.opacity(contrast == .increased ? 1 : 0.4)))
+        .accessibilityHidden(true)
     }
 
     static func calendarParts(_ date: Date, zone: TimeZone) -> (day: String, weekday: String) {
@@ -107,7 +143,7 @@ struct OverviewView: View {
     }
 
     private var quickActions: some View {
-        TraceChoiceRow {
+        Group {
             Button("Новая запись", systemImage: "square.and.pencil", action: model.openQuickEntry)
                 .traceAction(primary: true)
                 .help("Открыть быстрый ввод (⌘N)")
@@ -136,7 +172,6 @@ struct OverviewView: View {
                 .smokeRenderedLabel("overview-import")
             }
         }
-        .controlSize(.large)
     }
 
     private func priorities(compact: Bool) -> some View {
@@ -173,12 +208,17 @@ struct OverviewView: View {
                 loading
             case .failed(let message):
                 failure(message)
-            case .ready(let items):
-                if items.isEmpty {
+            case .ready(let entries):
+                let items = recentEntries(entries)
+                if entries.isEmpty {
                     emptyState("Пока нет записей", message: model.isDevelopment
                                ? "Нажмите ⌘N, чтобы создать первую запись."
                                : "Нажмите ⌘N, чтобы записать мысль, или импортируйте готовые заметки.")
                         .smokeRenderedLabel("overview-empty-recent")
+                } else if items.isEmpty {
+                    Text("Все последние записи уже в разделе «Важное сегодня».")
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, Self.contentIndent)
                 } else {
                     ForEach(items) { entry in
                         row(entry, symbol: entry.presentation.symbol, tint: entryTint(entry),
@@ -189,6 +229,14 @@ struct OverviewView: View {
                 }
             }
         }
+    }
+
+    private func recentEntries(_ entries: [TraceEntry]) -> [TraceEntry] {
+        var seen = Set<UUID>()
+        if case .ready(let priorities) = model.overview.priorities {
+            seen.formUnion(priorities.map(\.id))
+        }
+        return entries.filter { seen.insert($0.id).inserted }
     }
 
     private func entryTint(_ entry: TraceEntry) -> Color {
@@ -230,7 +278,7 @@ struct OverviewView: View {
                     .font(.system(size: 9, weight: .semibold))
                     .accessibilityHidden(true)
             }
-            .padding(.vertical, compact ? 6 : 5)
+            .padding(.vertical, compact ? 7 : 8)
             .padding(.trailing, 5)
             .contentShape(Rectangle())
         }
@@ -351,7 +399,7 @@ private struct OverviewPanel<Action: View, Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             HStack(spacing: OverviewView.iconGap) {
                 Image(systemName: symbol)
                     .font(.body.weight(.medium))
@@ -368,11 +416,11 @@ private struct OverviewPanel<Action: View, Content: View>: View {
             }
             content()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .tracePanel()
     }
 }
 
-private struct OverviewHoverStyle: ButtonStyle {
+struct OverviewHoverStyle: ButtonStyle {
     let tint: Color
 
     func makeBody(configuration: Configuration) -> some View {
@@ -397,7 +445,7 @@ private struct OverviewHoverStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .background {
-                    let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
                     if highlighted {
                         shape.fill(reduceTransparency ? TraceTheme.paper : tint.opacity(configuration.isPressed ? 0.19 : 0.09))
                     }
@@ -407,153 +455,5 @@ private struct OverviewHoverStyle: ButtonStyle {
                 }
                 .onHover { hovering = $0 }
         }
-    }
-}
-
-private struct OverviewLandscape: View {
-    let night: Bool
-
-    var body: some View {
-        Canvas { context, size in
-            let bounds = CGRect(origin: .zero, size: size)
-            let sky = night
-                ? [ink(0x181530), ink(0x302952), ink(0x777398)]
-                : [ink(0x322A6B), ink(0x635498), ink(0xE6A6A3)]
-            context.fill(Path(bounds), with: .linearGradient(
-                Gradient(colors: sky),
-                startPoint: point(0.25, 0.02, in: size),
-                endPoint: point(0.96, 0.88, in: size)
-            ))
-
-            let center = point(0.80, 0.35, in: size)
-            let radius = size.height * (night ? 0.105 : 0.154)
-            let halo = size.height * 0.52
-            let light = ink(night ? 0xC2C8FF : 0xFFD6A7)
-            let glow = Gradient(stops: [
-                .init(color: light.opacity(night ? 0.30 : 0.58), location: 0),
-                .init(color: light.opacity(night ? 0.10 : 0.26), location: 0.42),
-                .init(color: light.opacity(0), location: 1)
-            ])
-            context.fill(circle(center, radius: halo), with: .radialGradient(
-                glow, center: center, startRadius: radius * 0.55, endRadius: halo
-            ))
-
-            if night {
-                let moon = Path { path in
-                    path.move(to: CGPoint(x: center.x + 0.10 * radius, y: center.y - radius))
-                    path.addCurve(to: CGPoint(x: center.x + 0.97 * radius, y: center.y + 0.32 * radius),
-                                  control1: CGPoint(x: center.x - 0.66 * radius, y: center.y - 0.39 * radius),
-                                  control2: CGPoint(x: center.x - 0.09 * radius, y: center.y + 0.57 * radius))
-                    path.addCurve(to: CGPoint(x: center.x + 0.10 * radius, y: center.y - radius),
-                                  control1: CGPoint(x: center.x + 0.51 * radius, y: center.y + 1.79 * radius),
-                                  control2: CGPoint(x: center.x - 2.21 * radius, y: center.y - 0.01 * radius))
-                    path.closeSubpath()
-                }
-                context.fill(moon, with: .color(ink(0xE7E2FF)))
-            } else {
-                context.fill(circle(center, radius: radius), with: .linearGradient(
-                    Gradient(colors: [ink(0xFFF1C7), ink(0xFFB58D)]),
-                    startPoint: CGPoint(x: center.x, y: center.y - radius),
-                    endPoint: CGPoint(x: center.x, y: center.y + radius)
-                ))
-            }
-
-            let stars: [(x: CGFloat, y: CGFloat, radius: CGFloat)] = night
-                ? [(0.52, 0.22, 1), (0.58, 0.34, 0.8), (0.63, 0.14, 1.2),
-                   (0.69, 0.28, 0.8), (0.74, 0.16, 1), (0.87, 0.18, 1.35),
-                   (0.92, 0.34, 0.8), (0.96, 0.13, 0.8)]
-                : [(0.60, 0.18, 0.8), (0.68, 0.31, 0.65), (0.91, 0.17, 0.85), (0.95, 0.28, 0.65)]
-            for star in stars {
-                context.fill(circle(point(star.x, star.y, in: size), radius: star.radius),
-                             with: .color(.white.opacity(night ? 0.77 : 0.54)))
-            }
-
-            let far = Path { path in
-                path.move(to: point(0, 0.66, in: size))
-                path.addCurve(to: point(0.61, 0.54, in: size),
-                              control1: point(0.29, 0.61, in: size), control2: point(0.41, 0.46, in: size))
-                path.addCurve(to: point(0.82, 0.66, in: size),
-                              control1: point(0.70, 0.57, in: size), control2: point(0.75, 0.68, in: size))
-                path.addCurve(to: point(1, 0.48, in: size),
-                              control1: point(0.89, 0.64, in: size), control2: point(0.93, 0.46, in: size))
-                closeRidge(&path, size: size)
-            }
-            context.fill(far, with: ridgeGradient(0x736BB0, 0xD0A3BC, nightColors: (0x39366A, 0x79749D), size: size))
-
-            let middle = Path { path in
-                path.move(to: point(0, 0.70, in: size))
-                path.addCurve(to: point(0.52, 0.59, in: size),
-                              control1: point(0.22, 0.84, in: size), control2: point(0.41, 0.53, in: size))
-                path.addCurve(to: point(0.75, 0.77, in: size),
-                              control1: point(0.61, 0.64, in: size), control2: point(0.68, 0.80, in: size))
-                path.addCurve(to: point(1, 0.61, in: size),
-                              control1: point(0.85, 0.75, in: size), control2: point(0.94, 0.54, in: size))
-                closeRidge(&path, size: size)
-            }
-            context.fill(middle, with: ridgeGradient(0x433986, 0x997DB7, nightColors: (0x23224B, 0x555182), size: size))
-
-            let near = Path { path in
-                path.move(to: point(0, 0.77, in: size))
-                path.addCurve(to: point(0.60, 0.81, in: size),
-                              control1: point(0.23, 0.75, in: size), control2: point(0.45, 0.94, in: size))
-                path.addCurve(to: point(1, 0.71, in: size),
-                              control1: point(0.77, 0.67, in: size), control2: point(0.88, 0.58, in: size))
-                closeRidge(&path, size: size)
-            }
-            context.fill(near, with: ridgeGradient(0x2B245D, 0x514489, nightColors: (0x15132D, 0x343464), size: size))
-
-            let haze = Path { path in
-                path.move(to: point(0.55, 0.89, in: size))
-                path.addQuadCurve(to: point(0.96, 0.75, in: size), control: point(0.79, 0.72, in: size))
-                path.move(to: point(0.66, 0.95, in: size))
-                path.addQuadCurve(to: point(1, 0.79, in: size), control: point(0.85, 0.77, in: size))
-            }
-            context.stroke(haze, with: .linearGradient(
-                Gradient(colors: [.clear, ink(0xE6D7FE).opacity(0.25), .clear]),
-                startPoint: point(0.55, 1, in: size),
-                endPoint: point(1, 0.70, in: size)
-            ), lineWidth: 0.65)
-
-            let textBase = ink(night ? 0x161429 : 0x27204F)
-            context.fill(Path(bounds), with: .linearGradient(
-                Gradient(stops: [
-                    .init(color: textBase, location: 0.10),
-                    .init(color: textBase.opacity(0.83), location: 0.34),
-                    .init(color: textBase.opacity(0), location: 0.76)
-                ]),
-                startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)
-            ))
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func ridgeGradient(_ left: UInt32, _ right: UInt32, nightColors: (UInt32, UInt32),
-                               size: CGSize) -> GraphicsContext.Shading {
-        .linearGradient(
-            Gradient(colors: night ? [ink(nightColors.0), ink(nightColors.1)] : [ink(left), ink(right)]),
-            startPoint: point(0.39, 1, in: size), endPoint: point(1, 0.5, in: size)
-        )
-    }
-
-    private func closeRidge(_ path: inout Path, size: CGSize) {
-        path.addLine(to: point(1, 1, in: size))
-        path.addLine(to: point(0, 1, in: size))
-        path.closeSubpath()
-    }
-
-    private func point(_ x: CGFloat, _ y: CGFloat, in size: CGSize) -> CGPoint {
-        CGPoint(x: x * size.width, y: y * size.height)
-    }
-
-    private func circle(_ center: CGPoint, radius: CGFloat) -> Path {
-        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
-                               width: radius * 2, height: radius * 2))
-    }
-
-    private func ink(_ hex: UInt32) -> Color {
-        Color(red: Double((hex >> 16) & 255) / 255,
-              green: Double((hex >> 8) & 255) / 255,
-              blue: Double(hex & 255) / 255)
     }
 }

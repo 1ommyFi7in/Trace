@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import stat
 import subprocess
 import sys
 import time as clock
@@ -619,7 +620,10 @@ def read_source(path, *, stream=None):
         elif path == "-":
             data = sys.stdin.buffer.read(MAX_BODY + 4)
         else:
-            with open(path, "rb") as stream:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ImportError("Для импорта нужен обычный файл.")
                 data = stream.read(MAX_BODY + 4)
         source = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except (UnicodeError, OSError):

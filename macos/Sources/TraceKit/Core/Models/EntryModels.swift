@@ -51,6 +51,14 @@ enum InboxStatus: String, CaseIterable, Identifiable, Codable, Sendable {
 struct CaptureDraft: Equatable, Sendable {
     var body = ""
     var isPrivate = false
+    var selection: EntrySelection?
+
+    func creation(id: UUID) -> LinkedEntryCreation {
+        LinkedEntryCreation(id: id, kind: selection?.kind ?? "inbox", body: canonicalBody,
+                            projectId: selection?.project?.id, ownerId: selection?.owner?.id,
+                            participants: selection?.people.map(\.id) ?? [], dueAt: selection?.dueAt,
+                            isPrivate: isPrivate)
+    }
 
     var canonicalBody: String { TraceMarkdown.canonicalSource(body) }
     var isValid: Bool {
@@ -62,18 +70,6 @@ struct CaptureDraft: Equatable, Sendable {
 protocol CaptureAPI: Sendable {
     func createInbox(id: UUID, draft: CaptureDraft) async throws -> EntryVersion
     func readEntry(id: UUID, isPrivate: Bool) async throws -> TraceEntry
-}
-
-private struct EntryCreateParams: Encodable, Sendable {
-    let id: UUID
-    let kind = "inbox"
-    let body: String
-    let isPrivate: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, kind, body
-        case isPrivate = "private"
-    }
 }
 
 struct EntryLinksDraft: Sendable, Equatable {
@@ -164,9 +160,7 @@ private struct EntryMutationParams: Encodable, Sendable {
 
 extension CoreClient: CaptureAPI {
     func createInbox(id: UUID, draft: CaptureDraft) async throws -> EntryVersion {
-        try await request("entries.create", params: EntryCreateParams(
-            id: id, body: draft.canonicalBody, isPrivate: draft.isPrivate
-        ))
+        try await createLinkedEntry(draft.creation(id: id))
     }
 
     func readEntry(id: UUID, isPrivate: Bool) async throws -> TraceEntry {

@@ -65,6 +65,55 @@ struct MeetingDraft: Sendable {
     }
 }
 
+struct MeetingSuggestion {
+    private var originalDate: Date?
+    private var appliedDate: Date?
+    private var projectId: UUID?
+    private var personId: UUID?
+    private var added = Set<UUID>()
+    var editedDate = false
+    var editedFormat = false
+    var editedPeople = Set<UUID>()
+
+    mutating func apply(_ suggestion: EntrySuggestion, people: [TracePerson], draft: inout MeetingDraft,
+                        invited: inout TracePerson?) {
+        clear(draft: &draft, invited: &invited)
+        if !editedDate, let date = focusDate(suggestion.dueAt) {
+            originalDate = draft.dueAt
+            appliedDate = date
+            draft.dueAt = date
+        }
+        if !editedFormat, invited == nil, draft.projectId == nil, let project = suggestion.project {
+            draft.isProjectMeeting = true
+            projectId = project.id
+            draft.projectId = project.id
+        }
+        let candidates = people.filter { !editedPeople.contains($0.id) && !draft.otherPeople.contains($0.id) }
+        if !editedFormat && !draft.isProjectMeeting && invited == nil {
+            invited = candidates.first
+            personId = invited?.id
+        }
+        added = Set(candidates.map(\.id))
+        if let invited { added.remove(invited.id) }
+        draft.otherPeople.formUnion(added)
+    }
+
+    mutating func clear(draft: inout MeetingDraft, invited: inout TracePerson?) {
+        if !editedDate && draft.dueAt == appliedDate { draft.dueAt = originalDate }
+        if !editedFormat, let projectId, draft.projectId == projectId {
+            draft.projectId = nil
+            draft.isProjectMeeting = false
+        }
+        if !editedFormat && invited?.id == personId { invited = nil }
+        draft.otherPeople.subtract(added.subtracting(editedPeople))
+        originalDate = nil
+        appliedDate = nil
+        personId = nil
+        projectId = nil
+        added = []
+    }
+}
+
 private struct MeetingHeader: Encodable, Sendable {
     let id: UUID
     let body: String

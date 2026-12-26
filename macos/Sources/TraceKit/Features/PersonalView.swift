@@ -34,9 +34,8 @@ struct PersonalView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(TraceSpacing.related)
-            .background(TraceTheme.paper)
-            Divider()
+            .padding(.horizontal, TraceSpacing.panel)
+            .padding(.top, TraceSpacing.related)
             switch tab {
             case .notes:
                 PersonalNotesView(model: notes)
@@ -49,7 +48,7 @@ struct PersonalView: View {
                 QuarterView(model: quarter)
             }
         }
-        .traceSectionBackground(.purple)
+        .traceSectionBackground()
     }
 
     private var tabs: some View {
@@ -107,7 +106,6 @@ private struct PersonalNotesView: View {
                         .padding(8)
                 }
             }
-            .background(TraceTheme.paper)
         } detail: {
             detail
         }
@@ -196,15 +194,12 @@ private struct PersonalNotesView: View {
                             Text(label(entry)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .padding(.vertical, 4)
+                    .traceRecordRow()
                     .tag(entry.id)
                     .smokeRenderedLabel("personal-row:" + String(summary.characters))
                 }
             }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
+            .traceRecordList()
         }
     }
 
@@ -332,7 +327,7 @@ private struct PersonalNotesView: View {
                 .disabled(saving || model.busy || TraceMarkdown.canonicalSource(draft.body).isEmpty)
             }
         }
-        .padding(18)
+        .padding(TraceSpacing.section)
         .frame(minWidth: 420)
         .interactiveDismissDisabled(saving || draft.body != originalDraft.body || draft.goalResult != originalDraft.goalResult)
         .confirmationDialog("Удалить черновик?", isPresented: $confirmDiscard) {

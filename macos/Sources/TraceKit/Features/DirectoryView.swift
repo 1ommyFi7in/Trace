@@ -12,6 +12,7 @@ struct DirectoryView: View {
     @State private var noteID = UUID()
     @State private var note = ""
     @State private var noteVisible = false
+    @State private var additionalVisible = false
     @State private var originalDraft = DirectoryDraft()
     @State private var confirmDiscard = false
     @State private var saving = false
@@ -106,15 +107,12 @@ struct DirectoryView: View {
                                     }
                                 }
                             }
-                            .padding(.vertical, 5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .traceRecordRow()
                             .tag(item.id)
                             .smokeRenderedLabel("directory-row:" + item.title)
                         }
                     }
-                    .listStyle(.inset)
-                    .scrollContentBackground(.hidden)
+                    .traceRecordList()
                 }
                 if model.cursor != nil {
                     Button("Показать ещё") { Task { await model.loadMore() } }
@@ -122,11 +120,10 @@ struct DirectoryView: View {
                         .padding(8)
                 }
             }
-            .background(TraceTheme.paper)
         } detail: {
             card
         }
-        .traceSectionBackground(model.kind == .people ? .purple : .teal)
+        .traceSectionBackground()
         .onChange(of: model.selected?.id, initial: true) { _, id in
             detailPresented = id != nil
         }
@@ -288,31 +285,15 @@ struct DirectoryView: View {
                 .font(.title2.weight(.semibold))
             Form {
                 TextField(model.kind == .people ? "Имя" : "Название", text: $draft.title)
-                if model.kind == .people {
-                    TextField("Роль", text: $draft.role)
+                if draft.id == nil {
+                    DisclosureGroup("Дополнительно", isExpanded: $additionalVisible) { additionalFields }
+                        .accessibilityIdentifier("directory-additional")
+                        .smokeRenderedLabel("directory-additional")
                 } else {
-                    Picker("Статус", selection: $draft.state) {
-                        ForEach(ProjectState.allCases) { Text($0.title).tag($0) }
-                    }
-                    Picker("Ведущий", selection: $draft.lead) {
-                        Text("Без ведущего").tag(UUID?.none)
-                        ForEach(model.leadOptions.filter { $0.archivedAt == nil || $0.id == draft.lead }) { person in
-                            Text(person.pickerLabel(in: model.leadOptions))
-                                .tag(Optional(person.id))
-                        }
-                        if let lead = draft.lead, !model.leadOptions.contains(where: { $0.id == lead }) {
-                            Text("Текущий ведущий").tag(Optional(lead))
-                        }
-                    }
-                    if model.leadCursor != nil {
-                        Button("Загрузить ещё людей") { Task { await model.loadLeads(append: true) } }
-                            .disabled(model.busy)
-                    }
-                    TextField("Ключ Jira", text: $draft.jira)
-                    TextField("Срок", text: $draft.targetDate, prompt: Text("ГГГГ-ММ-ДД"))
+                    additionalFields
                 }
             }
-            .frame(minHeight: 150, idealHeight: model.kind == .projects ? 215 : 170)
+            .frame(minHeight: compactForm ? 85 : 150, idealHeight: compactForm ? 95 : model.kind == .projects ? 240 : 170)
             .disabled(saving || model.linkedNotePending)
             if draft.id == nil {
                 if model.linkedNotePending {
@@ -357,7 +338,7 @@ struct DirectoryView: View {
                 .smokeRenderedLabel("directory-save")
             }
         }
-        .padding(20)
+        .padding(TraceSpacing.section)
         .frame(minWidth: 470)
         .interactiveDismissDisabled(saving || model.linkedNotePending || draft != originalDraft || !note.isEmpty)
         .confirmationDialog(model.linkedNotePending ? "Закрыть форму без повтора заметки?" : "Удалить черновик?",
@@ -372,7 +353,37 @@ struct DirectoryView: View {
                 Text("Карточка сохранена. Если хранилище приняло заметку, она останется в карточке.")
             }
         }
-        .task { if model.kind == .projects { await model.loadLeads() } }
+        .task(id: additionalVisible) {
+            if model.kind == .projects && !compactForm { await model.loadLeads() }
+        }
+    }
+
+    private var compactForm: Bool { draft.id == nil && !additionalVisible }
+
+    @ViewBuilder private var additionalFields: some View {
+        if model.kind == .people {
+            TextField("Роль", text: $draft.role)
+        } else {
+            Picker("Статус", selection: $draft.state) {
+                ForEach(ProjectState.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Ведущий", selection: $draft.lead) {
+                Text("Без ведущего").tag(UUID?.none)
+                ForEach(model.leadOptions.filter { $0.archivedAt == nil || $0.id == draft.lead }) { person in
+                    Text(person.pickerLabel(in: model.leadOptions))
+                        .tag(Optional(person.id))
+                }
+                if let lead = draft.lead, !model.leadOptions.contains(where: { $0.id == lead }) {
+                    Text("Текущий ведущий").tag(Optional(lead))
+                }
+            }
+            if model.leadCursor != nil {
+                Button("Загрузить ещё людей") { Task { await model.loadLeads(append: true) } }
+                    .disabled(model.busy)
+            }
+            TextField("Ключ Jira", text: $draft.jira)
+            TextField("Срок", text: $draft.targetDate, prompt: Text("ГГГГ-ММ-ДД"))
+        }
     }
 
     private func cancelEditing() {
@@ -401,6 +412,7 @@ struct DirectoryView: View {
         noteID = UUID()
         note = ""
         noteVisible = false
+        additionalVisible = false
         showEditor = true
     }
 }

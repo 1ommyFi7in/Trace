@@ -8,19 +8,62 @@ final class QuickEntryModel {
         let draft: CaptureDraft
 
         func matches(_ entry: TraceEntry) -> Bool {
-            entry.id == id && entry.kind == "inbox" && entry.body == draft.canonicalBody &&
-                entry.isPrivate == draft.isPrivate && entry.projectId == nil && entry.ownerId == nil &&
-                entry.participants.isEmpty && entry.parentId == nil && entry.dueAt == nil && entry.followUpAt == nil
+            let payload = draft.creation(id: id)
+            return entry.id == id && entry.kind == payload.kind && entry.body.utf8.elementsEqual(payload.body.utf8) &&
+                entry.isPrivate == payload.isPrivate && entry.projectId == payload.projectId &&
+                entry.ownerId == payload.ownerId && Set(entry.participants) == Set(payload.participants) &&
+                entry.parentId == nil && sameInstant(entry.dueAt, payload.dueAt) && entry.followUpAt == nil
+        }
+
+        private func sameInstant(_ first: String?, _ second: String?) -> Bool {
+            guard let first, let second else { return first == nil && second == nil }
+            guard let date = focusDate(first) else { return false }
+            return date == focusDate(second)
         }
     }
 
     private let api: any CaptureAPI
     private var attempt: Attempt?
-    var draft = CaptureDraft()
+    let parser: EntryParser?
+    private var scope: SharedSearchScope?
+    var draft = CaptureDraft() {
+        didSet {
+            guard !draft.body.utf8.elementsEqual(oldValue.body.utf8) ||
+                    draft.isPrivate != oldValue.isPrivate else { return }
+            draft.selection = nil
+            if let parser { parser.update(draft, scope: scope, timeZone: parser.timeZone) }
+        }
+    }
     private(set) var saving = false
     private(set) var error: String?
 
-    init(api: any CaptureAPI) { self.api = api }
+    init(api: any CaptureAPI, parser: EntryParser? = nil) {
+        self.api = api
+        self.parser = parser
+    }
+
+    var suggestion: EntrySuggestion? { parser?.suggestion }
+    var appliedSuggestion: EntrySelection? { draft.selection }
+
+    func setContext(scope: SharedSearchScope?, timeZone: String) {
+        self.scope = scope
+        guard let parser else { return }
+        let previous = parser.generation
+        parser.update(draft, scope: scope, timeZone: timeZone)
+        if previous != parser.generation && !awaitingConfirmation { draft.selection = nil }
+    }
+
+    func applySuggestion(_ selection: EntrySelection? = nil) {
+        guard !saving, !awaitingConfirmation, let suggestion else { return }
+        let choice = selection ?? suggestion.selection(isPrivate: draft.isPrivate)
+        guard !choice.isEmpty && choice.isValid(isPrivate: draft.isPrivate) else { return }
+        draft.selection = choice
+    }
+
+    func clearSuggestion() {
+        guard !saving, !awaitingConfirmation else { return }
+        draft.selection = nil
+    }
 
     var hasDraft: Bool { !draft.body.isEmpty }
     var awaitingConfirmation: Bool { attempt != nil }
@@ -34,6 +77,8 @@ final class QuickEntryModel {
     }
 
     func databaseChanged() {
+        parser?.invalidate()
+        draft.selection = nil
         guard attempt != nil, !saving else { return }
         attempt = nil
         error = "Рабочая база изменилась. Проверьте прежнюю базу перед повторным сохранением."
@@ -76,7 +121,8 @@ final class QuickEntryModel {
     }
 
     private func accept(_ attempt: Attempt) -> (UUID, Bool) {
-        if draft == attempt.draft { draft = CaptureDraft() }
+        if draft.body.utf8.elementsEqual(attempt.draft.body.utf8) &&
+            draft.isPrivate == attempt.draft.isPrivate { draft = CaptureDraft() }
         self.attempt = nil
         return (attempt.id, attempt.draft.isPrivate)
     }

@@ -22,6 +22,7 @@ enum FocusCompletedKind: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class FocusModel {
     private let client: CoreClient
+    let parser: EntryParser
     private let preferences: UserDefaults?
     private var generation = 0
     private var needsRefresh = false
@@ -61,6 +62,7 @@ final class FocusModel {
 
     init(client: CoreClient, preferences: UserDefaults?) {
         self.client = client
+        self.parser = EntryParser { try await client.parseEntry($0) }
         self.preferences = preferences
         zone = preferences?.string(forKey: "trace.focus.timeZone")
             .flatMap { TimeZone(identifier: $0) == nil ? nil : $0 }
@@ -82,6 +84,7 @@ final class FocusModel {
     var canLoadMore: Bool { mode == .active ? nextCursor != nil : !listCursors.isEmpty }
 
     func reset() {
+        parser.invalidate()
         generation += 1
         needsRefresh = false
         loadedOptions = false
@@ -196,6 +199,8 @@ final class FocusModel {
                 let page = try await client.projects(.init(includeArchived: true, cursor: projectsOnly == true ? projectCursor : nil))
                 if generation == started {
                     if projectsOnly == nil { projects = [] }
+                    let ids = Set(page.items.map(\.id))
+                    projects.removeAll { ids.contains($0.id) }
                     projects.append(contentsOf: page.items)
                     projectCursor = page.nextCursor
                 }
@@ -204,6 +209,8 @@ final class FocusModel {
                 let page = try await client.people(.init(includeArchived: true, cursor: projectsOnly == false ? personCursor : nil))
                 if generation == started {
                     if projectsOnly == nil { people = [] }
+                    let ids = Set(page.items.map(\.id))
+                    people.removeAll { ids.contains($0.id) }
                     people.append(contentsOf: page.items)
                     personCursor = page.nextCursor
                 }
@@ -225,6 +232,34 @@ final class FocusModel {
         } catch { return }
         guard started == generation, !loadedOptions else { return }
         await loadFilterOptions()
+    }
+
+    func resolve(_ choice: FocusSuggestion) async -> Bool {
+        guard !busy else { return false }
+        busy = true
+        let request = parser.generation
+        defer { busy = false }
+        optionsError = nil
+        do {
+            var project: TraceProject?
+            var owner: TracePerson?
+            if let match = choice.project { project = try await client.matchedProject(match) }
+            guard request == parser.generation else { return false }
+            if let match = choice.owner { owner = try await client.matchedPerson(match) }
+            guard request == parser.generation else { return false }
+            if let project {
+                projects.removeAll { $0.id == project.id }
+                projects.append(project)
+            }
+            if let owner {
+                people.removeAll { $0.id == owner.id }
+                people.append(owner)
+            }
+            return true
+        } catch {
+            if request == parser.generation { optionsError = "Проверьте людей и проект в справочнике." }
+            return false
+        }
     }
 
     func create(_ entry: LinkedEntryCreation) async -> Bool {

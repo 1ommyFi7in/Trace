@@ -5,6 +5,7 @@ import Observation
 @MainActor @Observable
 final class MeetingModel {
     private let client: CoreClient
+    let parser: EntryParser
     let isPrivate: Bool
     private(set) var active: Bool
     private var generation = 0
@@ -23,6 +24,7 @@ final class MeetingModel {
 
     init(client: CoreClient, isPrivate: Bool) {
         self.client = client
+        self.parser = EntryParser { try await client.parseEntry($0) }
         self.isPrivate = isPrivate
         active = !isPrivate
     }
@@ -82,11 +84,50 @@ final class MeetingModel {
     }
 
     func prepareForm(project: TraceProject? = nil) {
+        parser.invalidate()
         formGeneration += 1
         formError = nil
         projectError = nil
         projects = project.map { [$0] } ?? []
         projectsCursor = nil
+    }
+
+    func resolve(_ suggestion: EntrySuggestion) async -> [TracePerson]? {
+        guard let epoch = begin() else { return nil }
+        let form = formGeneration
+        let request = parser.generation
+        defer { if current(epoch) { busy = false } }
+        formError = nil
+        do {
+            var matches = [TracePerson]()
+            for match in suggestion.people {
+                guard current(epoch), form == formGeneration, request == parser.generation else { return nil }
+                matches.append(try await client.matchedPerson(match))
+            }
+            var project: TraceProject?
+            if let match = suggestion.project {
+                guard current(epoch), form == formGeneration, request == parser.generation else { return nil }
+                let item = try await client.matchedProject(match)
+                guard item.state == ProjectState.active.rawValue else {
+                    throw CoreClientError.protocolViolation
+                }
+                project = item
+            }
+            guard current(epoch), form == formGeneration, request == parser.generation else { return nil }
+            let ids = Set(matches.map(\.id))
+            people.removeAll { ids.contains($0.id) }
+            people += matches
+            if let project {
+                projects.removeAll { $0.id == project.id }
+                projects.append(project)
+            }
+            return matches
+        } catch {
+            if current(epoch), form == formGeneration, request == parser.generation {
+                formError = "Проверьте людей и проект в справочнике."
+            }
+            return nil
+        }
     }
 
     func loadFormOptions(includeProjects: Bool) async {

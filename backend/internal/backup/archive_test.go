@@ -63,6 +63,13 @@ func TestArchiveRoundTripAndApproval(t *testing.T) {
 	if err != nil || result.Manifest != manifest {
 		t.Fatalf("failed to inspect own archive: %v", err)
 	}
+	link := filepath.Join(dir, "link.tracebackup")
+	if err := os.Symlink(output, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(context.Background(), link, nil, "", 1); err == nil {
+		t.Fatal("accepted a symbolic link to a valid archive")
+	}
 	dst, err := os.Create(filepath.Join(dir, "verified"))
 	if err != nil {
 		t.Fatal(err)

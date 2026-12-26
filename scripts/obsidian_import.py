@@ -19,7 +19,7 @@ import tempfile
 import threading
 import uuid
 
-from db import Cluster, ROOT, SCHEMA
+from db import Cluster, DockerUnavailable, ROOT, SCHEMA, local_docker as profile_docker
 from obsidian_vault import build_plan, scan
 
 SQL = Path(__file__).with_name('import.sql')
@@ -71,16 +71,11 @@ def read_map(path):
 
 def local_docker():
     try:
-        endpoint = subprocess.check_output(
-            ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
-            text=True, stderr=subprocess.DEVNULL, timeout=8,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
+        return profile_docker()
+    except DockerUnavailable:
         raise ImportFailure('Локальный Docker недоступен.') from None
-    host = os.environ.get('DOCKER_HOST')
-    if not endpoint.startswith('unix:///') or host and not host.startswith('unix:///'):
-        raise ImportFailure('Для импорта нужен локальный Unix-контекст Docker.')
-    return endpoint if os.environ.get('DOCKER_CONTEXT') else host or endpoint
+    except ValueError:
+        raise ImportFailure('Для импорта нужен локальный Unix-контекст Docker.') from None
 
 
 @contextlib.contextmanager

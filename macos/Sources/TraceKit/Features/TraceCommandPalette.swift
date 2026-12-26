@@ -113,7 +113,7 @@ struct TraceCommandPalette: View {
     }
 
     private static let offerTitle = "Найти эту фразу в общих данных"
-    private static let headerInset = TraceSpacing.inline * 2
+    private static let headerInset = TraceSpacing.panel
 
     private var canOfferSharedSearch: Bool {
         !shared && rows.isEmpty && commandScope == search.scope && search.accepts(commandQuery)
@@ -401,7 +401,6 @@ struct TracePaletteRowAppearance: View {
     var multiline = false
     let selected: Bool
 
-    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovered = false
 
     var body: some View {
@@ -423,16 +422,7 @@ struct TracePaletteRowAppearance: View {
         }
         .padding(.horizontal, TraceSpacing.inline)
         .padding(.vertical, multiline ? 6 : 3)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 8)
-            if selected {
-                shape.fill(TraceTheme.accent.opacity(contrast == .increased ? 0.24 : 0.16))
-                shape.strokeBorder(TraceTheme.accent.opacity(contrast == .increased ? 0.85 : 0.35),
-                                   lineWidth: 1)
-            } else if hovered {
-                shape.fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
-            }
-        }
+        .traceSelection(selected: selected, hovered: hovered)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
     }

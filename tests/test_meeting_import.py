@@ -1,12 +1,15 @@
 """Lexical meeting import tests using a synthetic directory."""
+from io import BytesIO
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from meeting_import import build_plan, select_project, ImportError
+from meeting_import import build_plan, select_project, ImportError, read_source
 
 
 def uid(n):
@@ -27,6 +30,22 @@ class MeetingImport(unittest.TestCase):
         return build_plan(source, "session-1", "test", health or self.health, project or self.project,
                           self.people if people is None else people, aliases, private, create, zone,
                           attendees, owners)
+
+    def test_source_requires_regular_file_or_stream(self):
+        data = b'\xef\xbb\xbf# Synthetic\r\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'summary.md'
+            path.write_bytes(data)
+            self.assertEqual(read_source(path), '# Synthetic\n')
+            self.assertEqual(read_source('-', stream=BytesIO(data)), '# Synthetic\n')
+            link = path.with_suffix('.link')
+            link.symlink_to(path)
+            with self.assertRaises(ImportError):
+                read_source(link)
+            pipe = path.with_suffix('.fifo')
+            os.mkfifo(pipe)
+            with self.assertRaises(ImportError):
+                read_source(pipe)
 
     def test_russian_and_english_markdown(self):
         source = ("# План\nУчастники: соколова алена, Иван Орлов\n\nМаксим Волков прислал макет.\n"
