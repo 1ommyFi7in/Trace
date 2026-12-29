@@ -2635,6 +2635,10 @@ extension ReleaseSmokeHarness {
 
         let sheet = try await openSharedSearch(window)
         try await replaceSharedQuery(#"тип:проект "экспедиция" -архив"#, sheet: sheet)
+        guard let field = (sheet.firstResponder as? NSTextView)?.delegate as? NSTextField,
+              field.focusRingType == .none else {
+            throw ReleaseSmokeModel.Failure.check("shared_search_no_inner_focus_ring")
+        }
         try await expectSharedSelection(3, sheet: sheet, step: "shared_pattern_selection")
         let patternRows = accessibilityStrings(sheet).filter { $0.hasPrefix("shared-search-row:") }
         guard Set(patternRows) == ["shared-search-row:" + sharedID(3)] else {

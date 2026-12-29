@@ -686,6 +686,8 @@ private struct PaletteSearchField: NSViewRepresentable {
         field.isEditable = true
         field.isSelectable = true
         field.isBezeled = false
+        // The rounded outline surrounds the whole search row, including its controls.
+        field.focusRingType = .none
         field.cell?.usesSingleLineMode = true
         field.cell?.lineBreakMode = .byClipping
         field.drawsBackground = false

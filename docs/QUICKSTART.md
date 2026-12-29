@@ -1,24 +1,24 @@
-# Trace 2.1.0 для Mac · первый запуск
+# Trace 2.1.1 для Mac · первый запуск
 
-**Сборка 11 для Apple Silicon (M1 и новее), macOS 14+.** Нужны Python 3.9 или новее и локальный Docker с Compose v2. Для запуска готового приложения устанавливать Go, Swift и Xcode не требуется.
+**Сборка 12 для Apple Silicon (M1 и новее), macOS 14+.** Нужны Python 3.9 или новее и локальный Docker с Compose v2. Для запуска готового приложения устанавливать Go, Swift и Xcode не требуется.
 
 ## Скачать и проверить
 
-1. Войдите в GitHub с доступом к закрытому репозиторию. На [странице v2.1.0](https://github.com/1ommyFi7in/Trace/releases/tag/v2.1.0) скачайте [приложение](https://github.com/1ommyFi7in/Trace/releases/download/v2.1.0/Trace-2.1.0-arm64.zip) и [файл SHA-256](https://github.com/1ommyFi7in/Trace/releases/download/v2.1.0/Trace-2.1.0-arm64.zip.sha256). Пункт Source code содержит исходники.
+1. На [странице v2.1.1](https://github.com/1ommyFi7in/Trace/releases/tag/v2.1.1) скачайте [приложение](https://github.com/1ommyFi7in/Trace/releases/download/v2.1.1/Trace-2.1.1-arm64.zip) и [файл SHA-256](https://github.com/1ommyFi7in/Trace/releases/download/v2.1.1/Trace-2.1.1-arm64.zip.sha256). Пункт Source code содержит исходники.
 2. Откройте Терминал в папке с обоими файлами. Если они лежат в «Загрузках», выполните
 
 ```bash
 cd "$HOME/Downloads" &&
-shasum -a 256 -c Trace-2.1.0-arm64.zip.sha256
+shasum -a 256 -c Trace-2.1.1-arm64.zip.sha256
 ```
 
-Продолжайте только при результате `Trace-2.1.0-arm64.zip: OK`. Для этого ZIP сумма SHA-256 равна `f75dcb624afbd1a7361ff8c69ee58c85a14167bdabefde966734b9bdcb853bc7`.
+Продолжайте только при результате `Trace-2.1.1-arm64.zip: OK`. Для этого ZIP сумма SHA-256 равна `ccaa7bab349b28fb7166bb67dbba96e63bf98c4ef6b0408b0aeabada5612080b`.
 
 ## Установить или обновить
 
 1. При обновлении сохраните резервную копию через **⌘3 → «Экспорт базы…»** и закройте старую версию через ⌘Q. На том же Mac приложение подхватит прежний профиль. Повторный импорт не нужен.
 2. Запустите Docker Desktop. Дождитесь готовности локального движка. При первом запуске потребуется интернет для загрузки PostgreSQL 17.
-3. Распакуйте ZIP в Finder и перенесите **Trace.app** в «Программы». Рядом с приложением лежит короткий README.md. Отдельные папки scripts и infra больше не нужны. Откройте приложение и в меню «Trace» → «О Trace» проверьте версию **2.1.0, сборка 11**.
+3. Распакуйте ZIP в Finder и перенесите **Trace.app** в «Программы». Рядом с приложением лежит короткий README.md. Отдельные папки scripts и infra больше не нужны. Откройте приложение и в меню «Trace» → «О Trace» проверьте версию **2.1.1, сборка 12**.
 4. Если нет подключения, откройте **⌘3 → «Импорт и экспорт» → «Запустить локальную базу»**. После подключения можно работать. При следующих запусках достаточно открыть приложение при работающем Docker. Если появилась кнопка **«Обновить базу»**, нажмите её и дождитесь завершения перехода на схему 3. Оставьте место для резервной копии и второй базы.
 
 ## Перенести данные
@@ -53,4 +53,4 @@ Trace 2.1 открывает копии ZIP v1 и бинарные копии v2
 
 Проверьте версии командами `python3 --version` и `docker compose version`. Docker должен работать на этом Mac через локальный Unix-сокет. Порт 55433 должен быть доступен для Trace. Для повторного подключения нажмите ⌘R. Если открылась другая версия приложения, полностью завершите её через ⌘Q и откройте Trace.app из новой папки.
 
-[Запуск и диагностика](https://github.com/1ommyFi7in/Trace/blob/v2.1.0/navigation.md) · [Установка и откат](https://github.com/1ommyFi7in/Trace/blob/v2.1.0/docs/RELEASE.md) · [Что изменилось](https://github.com/1ommyFi7in/Trace/blob/v2.1.0/CHANGELOG.md)
+[Запуск и диагностика](https://github.com/1ommyFi7in/Trace/blob/v2.1.1/navigation.md) · [Установка и откат](https://github.com/1ommyFi7in/Trace/blob/v2.1.1/docs/RELEASE.md) · [Что изменилось](https://github.com/1ommyFi7in/Trace/blob/v2.1.1/CHANGELOG.md)
