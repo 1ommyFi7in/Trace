@@ -4,29 +4,118 @@ import UniformTypeIdentifiers
 
 struct BackupView: View {
     let model: WorkspaceModel
-    @Environment(\.colorSchemeContrast) private var contrast
     @State private var confirmRestore = false
     @State private var confirmRollback = false
     @State private var previous: String?
     @State private var wizard: WorkspaceDataAction?
     @State private var launchFailure: String?
+    @State private var exportRequest: ExportRequest?
+    @State private var pendingExport: (kind: ExportKind, scope: SharedSearchScope)?
+
+    private enum ExportKind { case archive, tasks }
+
+    private struct ExportRequest: Identifiable {
+        let id = UUID()
+        let scope: SharedSearchScope
+    }
+
+    private struct ExportPreview: View {
+        static let csvName = "trace-tasks.csv"
+        let canSave: () -> Bool
+        let choose: (ExportKind?) -> Void
+        @State private var kind = ExportKind.tasks
+
+        var body: some View {
+            let enabled = canSave()
+            return VStack(alignment: .leading, spacing: TraceSpacing.panel) {
+                HStack {
+                    Text("TRACE  /  ДАННЫЕ")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TraceTheme.muted)
+                    Spacer()
+                    Button("Закрыть") { choose(nil) }
+                        .traceAction()
+                        .smokeRenderedLabel("csv-export-close")
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Экспорт данных")
+                        .font(.system(size: 26, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Выберите, что сохранить на этом Mac.")
+                        .foregroundStyle(TraceTheme.muted)
+                }
+                HStack(spacing: TraceSpacing.inline) {
+                    Button("Резервная копия · .tracebackup") { kind = .archive }
+                        .traceAction(primary: kind == .archive)
+                        .accessibilityAddTraits(kind == .archive ? .isSelected : [])
+                        .smokeRenderedLabel("csv-export-archive")
+                    Button("CSV · Задачи") { kind = .tasks }
+                        .traceAction(primary: kind == .tasks)
+                        .accessibilityAddTraits(kind == .tasks ? .isSelected : [])
+                        .smokeRenderedLabel("csv-export-tasks")
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(kind == .tasks ? "Задачи из всех проектов" : "Резервная копия базы")
+                        .font(.headline)
+                    Text(kind == .tasks
+                         ? "Название задачи, проект, статус и срок. Личные записи, связи и заметки исключены."
+                         : "Полная копия базы с вложениями и личными записями. Выберите папку для архива.")
+                        .foregroundStyle(TraceTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .tracePanel()
+                Text(kind == .tasks ? "Имя файла: " + Self.csvName : "Формат архива: .tracebackup")
+                    .font(.caption)
+                    .foregroundStyle(TraceTheme.muted)
+                HStack {
+                    Spacer()
+                    Button("Отмена") { choose(nil) }
+                        .traceAction()
+                        .keyboardShortcut(.cancelAction)
+                        .smokeRenderedLabel("csv-export-cancel")
+                    Button("Сохранить как…") { choose(kind) }
+                        .traceAction(primary: true)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!enabled)
+                        .smokeRenderedLabel(enabled ? "csv-export-save" : "csv-export-disabled")
+                }
+            }
+            .padding(TraceSpacing.section)
+            .frame(width: 472)
+        }
+    }
 
     private var transfer: TransferModel { model.transfer }
+    private var needsUpgrade: Bool { model.healthProblem?.code == "DB_UPGRADE_REQUIRED" }
+    private var canExportTasks: Bool {
+        model.canExport && model.canRefresh && !model.switchingDatabase && !model.capture.saving &&
+            !model.inbox.busy && model.sharedSearchScope != nil && wizard == nil
+    }
 
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 640 || geometry.size.height < 520
             ScrollView {
                 VStack(alignment: .leading, spacing: compact ? TraceSpacing.related : TraceSpacing.section) {
+                    TracePageHeader(title: "Импорт и экспорт",
+                                    subtitle: "Все операции выполняются на этом Mac. Данные не отправляются в облако.",
+                                    eyebrow: "Пространство")
                     sections
                 }
-                .frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)
-                .padding(.horizontal, compact ? TraceSpacing.compact : TraceSpacing.page)
+                .frame(maxWidth: 1156, alignment: .leading)
+                .padding(.horizontal, compact ? TraceSpacing.compact : 30)
                 .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         }
         .traceSectionBackground()
+        .sheet(item: $exportRequest, onDismiss: finishExportPreview) { request in
+            ExportPreview(canSave: { canExportTasks && request.scope == model.sharedSearchScope }) { kind in
+                guard exportRequest?.id == request.id else { return }
+                pendingExport = kind.map { (kind: $0, scope: request.scope) }
+                exportRequest = nil
+            }
+        }
         .sheet(isPresented: Binding(get: { wizard != nil }, set: { if !$0 { wizard = nil } })) {
             ImportWizard(model: model, summary: wizard == .summary)
         }
@@ -55,17 +144,20 @@ struct BackupView: View {
     }
 
     @ViewBuilder private var sections: some View {
-        if !model.isDevelopment && model.healthProblem?.code == "DB_UNAVAILABLE" {
+        if !model.isDevelopment && (model.healthProblem?.code == "DB_UNAVAILABLE" || needsUpgrade) {
             VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-                Button("Запустить локальную базу", systemImage: "play.circle") {
+                let title = needsUpgrade ? "Обновить базу" : "Запустить локальную базу"
+                Button(title, systemImage: needsUpgrade ? "arrow.up.circle" : "play.circle") {
                     launchFailure = nil
                     Task { launchFailure = await model.startLocalDatabase() }
                 }
                 .traceAction(primary: true)
                 .disabled(!model.canSwitchDatabase)
-                .accessibilityIdentifier("db-start")
-                .smokeRenderedLabel("Запустить локальную базу")
-                Text("Для запуска нужны Docker с Compose и Python 3.9+. При первом запуске Trace создаст локальную базу.")
+                .accessibilityIdentifier(needsUpgrade ? "db-upgrade" : "db-start")
+                .smokeRenderedLabel(title)
+                Text(needsUpgrade
+                     ? "Trace сохранит резервную копию и проверит обновлённую базу перед переключением. Предыдущая база останется доступна для отката."
+                     : "Для запуска нужны Docker с Compose и Python 3.9+. При первом запуске Trace создаст локальную базу.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -77,17 +169,8 @@ struct BackupView: View {
         if model.importBusy {
             ProgressView("Операция с локальной базой…")
         }
-        panel("Резервные копии и перенос", symbol: "externaldrive") {
-            dataAction("Экспорт базы…", symbol: "square.and.arrow.up", id: "backup-export",
-                       description: "Сохранить полную копию базы с вложениями", action: selectDirectory)
-                .disabled(!model.canExport || transfer.busy || model.importBusy)
-            Divider()
-            dataAction("Импорт базы…", symbol: "square.and.arrow.down", id: "backup-inspect",
-                       description: "Проверить архив и подтвердить смену базы", action: selectArchive)
-                .disabled(transfer.busy || model.importBusy)
-        }
         if !model.isDevelopment {
-            panel("Добавить записи в текущую базу", symbol: "square.and.arrow.down.on.square") {
+            panel("Импорт", symbol: "square.and.arrow.down.on.square") {
                 dataAction("Импорт саммари…", symbol: "doc.text", id: "import-summary",
                            description: "Создать встречу и поручения из Markdown") { wizard = .summary }
                 Divider()
@@ -96,9 +179,27 @@ struct BackupView: View {
             }
             .disabled(!model.canExport || !model.canSwitchDatabase)
         }
+        panel("Экспорт и резервные копии", symbol: "externaldrive") {
+            dataAction("Экспорт базы…", symbol: "square.and.arrow.up", id: "backup-export",
+                       description: "Сохранить полную копию базы с вложениями", action: selectDirectory)
+                .disabled(!model.canExport || transfer.busy || model.importBusy)
+            Divider()
+            dataAction("Экспорт задач в CSV…", symbol: "tablecells", id: "csv-export",
+                       description: "Общие задачи из всех проектов. Личные записи исключены.") {
+                guard canExportTasks, let scope = model.sharedSearchScope else { return }
+                pendingExport = nil
+                exportRequest = ExportRequest(scope: scope)
+            }
+            .disabled(!canExportTasks)
+            Divider()
+            dataAction("Импорт базы…", symbol: "square.and.arrow.down", id: "backup-inspect",
+                       description: "Проверить архив и подтвердить смену базы", action: selectArchive)
+                .disabled(transfer.busy || model.importBusy || needsUpgrade)
+        }
         if transfer.busy || transfer.failure != nil || transfer.notice != nil {
             feedback
                 .tracePanel()
+                .smokeRenderedLabel(transfer.csvFeedback ? "csv-export-status" : nil)
         }
         if model.inbox.hasChanges {
             VStack(alignment: .leading, spacing: TraceSpacing.inline) {
@@ -109,6 +210,15 @@ struct BackupView: View {
         }
         copies
         restoration
+        panel("Подключение", symbol: "internaldrive") {
+            HStack {
+                ConnectionStatus(state: model.connection)
+                Spacer()
+                Button("Проверить", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                    .traceAction()
+                    .disabled(!model.canRefresh)
+            }
+        }
     }
 
     @ViewBuilder private var copies: some View {
@@ -207,48 +317,57 @@ struct BackupView: View {
             HStack(spacing: TraceSpacing.inline) {
                 Image(systemName: symbol)
                     .font(.body.weight(.medium))
-                    .foregroundStyle(contrast == .increased ? Color.primary : TraceTheme.accent)
+                    .foregroundStyle(TraceTheme.muted)
                     .frame(width: TraceSpacing.iconRail, height: TraceSpacing.iconRail)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
             }
             VStack(alignment: .leading, spacing: TraceSpacing.inline, content: content)
-                .padding(.leading, TraceSpacing.iconRail + TraceSpacing.inline)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .tracePanel()
     }
 
     private func dataAction(_ title: String, symbol: String, id: String, description: String,
                             action: @escaping () -> Void) -> some View {
-        let button = Button(action: action) {
-            Label(title, systemImage: symbol)
-                .frame(width: 176)
+        Button(action: action) {
+            HStack(spacing: TraceSpacing.related) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 13, weight: .semibold))
+                    Text(description)
+                        .font(.callout)
+                        .foregroundStyle(TraceTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: symbol)
+                    .foregroundStyle(TraceTheme.accent)
+                    .frame(width: 32, height: 28)
+                    .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: 7))
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(TraceTheme.muted)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
-        .traceAction()
+        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
         .help(description)
+        .accessibilityLabel(title)
         .accessibilityHint(description)
         .accessibilityIdentifier(id)
         .smokeRenderedLabel(title)
 
-        return HStack(spacing: TraceSpacing.related) {
-            Text(description)
-                .font(.body.weight(.medium))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityHidden(true)
-            button.fixedSize()
-        }
     }
 
     @ViewBuilder private var feedback: some View {
         if transfer.busy {
             HStack {
                 ProgressView().controlSize(.small)
-                Text(transfer.cancelling ? "Отменяем операцию…" : stageTitle)
+                Text(transfer.csvFeedback ? "Сохраняем задачи в CSV…" :
+                    (transfer.cancelling ? "Отменяем операцию…" : stageTitle))
                 Spacer()
-                if !transfer.cancelling {
+                if !transfer.cancelling && !transfer.csvFeedback {
                     Button("Отменить") { Task { await transfer.cancel() } }
                         .smokeRenderedLabel("Отменить")
                 }
@@ -269,6 +388,31 @@ struct BackupView: View {
         case "validate": "Проверяем базу…"
         case "publish": "Переключаем рабочую базу…"
         default: "Подготавливаем перенос…"
+        }
+    }
+
+    private func finishExportPreview() {
+        guard let pending = pendingExport else { return }
+        pendingExport = nil
+        guard canExportTasks && model.sharedSearchScope == pending.scope else { return }
+        switch pending.kind {
+        case .archive: selectDirectory()
+        case .tasks: selectCSV(scope: pending.scope)
+        }
+    }
+
+    private func selectCSV(scope: SharedSearchScope) {
+        let panel = NSSavePanel()
+        panel.title = "Экспорт общих задач"
+        panel.message = "Выберите новое имя файла. Существующие файлы сохраняются."
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = ExportPreview.csvName
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task {
+                guard canExportTasks && model.sharedSearchScope == scope else { return }
+                await transfer.exportTasks(to: url)
+            }
         }
     }
 

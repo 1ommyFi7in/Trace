@@ -380,6 +380,10 @@ final class QuarterModel {
     }
     private(set) var active: Bool
     private(set) var rows: [TraceEntry] = []
+    private(set) var people: [TracePerson] = []
+    private(set) var projects: [TraceProject] = []
+    private(set) var directoryError: String?
+    private var directoryGeneration = 0
     private(set) var cursor: String?
     private(set) var preview: QuarterPreview?
     private(set) var saved: URL?
@@ -399,7 +403,31 @@ final class QuarterModel {
     func reset() {
         active = !isPrivate
         needsLoad = false
+        directoryGeneration += 1
+        people = []
+        projects = []
+        directoryError = nil
+        period.personId = nil
+        period.projectId = nil
         invalidate()
+    }
+
+    func refresh() async {
+        await load()
+        guard active, !Task.isCancelled else { return }
+        directoryGeneration += 1
+        let epoch = directoryGeneration
+        do {
+            let people: [TracePerson] = try await client.quarterDirectory("people.list")
+            let projects: [TraceProject] = try await client.quarterDirectory("projects.list")
+            guard active, epoch == directoryGeneration, !Task.isCancelled else { return }
+            self.people = people
+            self.projects = projects
+            directoryError = nil
+        } catch is CancellationError {
+        } catch {
+            if active, epoch == directoryGeneration, !Task.isCancelled { directoryError = directoryMessage(error) }
+        }
     }
 
     private func invalidate() {
@@ -414,6 +442,7 @@ final class QuarterModel {
 
     func load(append: Bool = false) async {
         guard active, !append || cursor != nil else { return }
+        if !append { preview = nil }
         if busy {
             if !append { needsLoad = true }
             return
@@ -425,7 +454,10 @@ final class QuarterModel {
                 throw CoreClientError.protocolViolation
             }
             return {
-                if !append { self.rows = [] }
+                if !append {
+                    self.rows = []
+                    self.selected.formIntersection(page.items.map(\.id))
+                }
                 let seen = Set(self.rows.map(\.id))
                 self.rows.append(contentsOf: page.items.filter { !seen.contains($0.id) })
                 self.cursor = page.nextCursor
@@ -440,7 +472,7 @@ final class QuarterModel {
             let rendered = try await self.client.quarterPreview(self.period, isPrivate: self.isPrivate,
                                                                 ids: Array(selection))
             return {
-                if selection == self.selected { self.preview = rendered }
+                if !self.needsLoad && selection == self.selected { self.preview = rendered }
             }
         }
     }

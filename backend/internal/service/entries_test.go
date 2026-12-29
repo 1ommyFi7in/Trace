@@ -68,3 +68,44 @@ func TestEntryPageByteLimitAndCursor(t *testing.T) {
 		t.Fatal("cursor lost microseconds or ID")
 	}
 }
+
+func TestWorkDetailsConversions(t *testing.T) {
+	minutes, category, owner := 45, "planning", "00000000-0000-4000-8000-000000000001"
+	meeting := store.EntryFields{Kind: "meeting", Body: "Обсуждение", DurationMinutes: &minutes, MeetingType: &category, OwnerID: &owner}
+	estimated := store.EntryFields{Kind: "action", Body: "Проверка", DurationMinutes: &minutes, OwnerID: &owner}
+	for _, tc := range []struct {
+		original    store.EntryFields
+		patch       string
+		minutes     int
+		meetingType string
+	}{
+		{meeting, `{"kind":"action"}`, 0, ""},
+		{meeting, `{"kind":"waiting","durationMinutes":180}`, 180, ""},
+		{meeting, `{"body":"Обновлено"}`, 45, "planning"},
+		{meeting, `{"durationMinutes":null,"meetingType":null}`, 0, ""},
+		{estimated, `{"kind":"meeting"}`, 0, ""},
+		{estimated, `{"kind":"waiting"}`, 45, ""},
+		{estimated, `{"kind":"inbox"}`, 0, ""},
+	} {
+		fields, ok := rpc.Object([]byte(tc.patch))
+		if !ok {
+			t.Fatal("invalid fixture")
+		}
+		got, err := applyPatch(tc.original, fields)
+		if err != nil || (tc.minutes == 0) != (got.DurationMinutes == nil) ||
+			(got.DurationMinutes != nil && *got.DurationMinutes != tc.minutes) ||
+			(tc.meetingType == "") != (got.MeetingType == nil) ||
+			(got.MeetingType != nil && *got.MeetingType != tc.meetingType) {
+			t.Errorf("wrong details for %s: %v", tc.patch, err)
+		}
+	}
+	for _, patch := range []string{`{"durationMinutes":-1}`, `{"durationMinutes":0}`, `{"durationMinutes":1.5}`, `{"durationMinutes":"5"}`, `{"durationMinutes":10081}`, `{"meetingType":"project"}`, `{"kind":"note","durationMinutes":45}`} {
+		fields, _ := rpc.Object([]byte(patch))
+		if _, err := applyPatch(estimated, fields); !errors.Is(err, store.ErrEntryInvalid) {
+			t.Errorf("unexpected success for %s", patch)
+		}
+	}
+	if minutes != 45 || category != "planning" {
+		t.Fatal("patch mutated source")
+	}
+}

@@ -23,6 +23,10 @@ private struct SmokeLabelView: NSViewRepresentable {
 #endif
 
 extension View {
+    @ViewBuilder func smokeRenderedLabel(_ text: String?) -> some View {
+        if let text { self.smokeRenderedLabel(text) } else { self }
+    }
+
     @ViewBuilder func smokeRenderedLabel(_ text: String) -> some View {
         #if TRACE_RELEASE_SMOKE
         self.background { SmokeLabelView(text: text) }

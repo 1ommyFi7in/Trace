@@ -46,14 +46,15 @@ func TestFocusCursorKeepsCalendarAndRejectsOtherScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial.After = &store.FocusKey{Group: 2, At: &start, ID: "00000000-0000-4000-8000-000000000001"}
-	cursor, err := s.storeFocusCursor(input.Scope, initial)
+	cursor, err := s.focusCursors.remember(input.Scope, initial, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	input.Cursor = cursor
+	input.Limit = 7
 	s.now = func() (time.Time, error) { return start.Add(2 * time.Hour), nil }
 	continuation, err := s.focusQuery(input)
-	if err != nil || !continuation.Now.Equal(initial.Now) || !continuation.DayEnd.Equal(initial.DayEnd) || continuation.After != initial.After {
+	if err != nil || !continuation.Now.Equal(initial.Now) || !continuation.DayEnd.Equal(initial.DayEnd) || continuation.After != initial.After || continuation.Limit != 8 {
 		t.Fatal("cursor did not preserve the original calendar")
 	}
 	input.Scope.OwnerID = "00000000-0000-4000-8000-000000000002"

@@ -133,6 +133,30 @@ final class SharedSearchTests: XCTestCase {
         XCTAssertEqual(search.items.map(\.title), ["актуален"])
     }
 
+    func testPreviewDecodesLegacyResultsAndSeparatesLinkedCardsByType() throws {
+        let json = """
+        {"items":[
+          {"id":"\(resultID)","type":"person","title":"Анна","subtitle":"Роль","completed":false},
+          {"id":"\(resultID)","type":"entry","title":"Короткий фрагмент","subtitle":"","completed":true,
+           "kind":"action","preview":{"text":"Полный текст записи","related":[
+             {"id":"\(resultID)","type":"project","title":"Атлас"},
+             {"id":"\(resultID)","type":"person","title":"Анна"},
+             {"id":"\(resultID)","type":"person","title":"Анна"}
+           ]}}
+        ]}
+        """
+        let page = try JSONDecoder().decode(SharedSearchPage.self, from: Data(json.utf8))
+        let old = try XCTUnwrap(page.items.first)
+        XCTAssertNil(old.preview)
+        XCTAssertTrue(old.linkedCards.isEmpty)
+        let entry = try XCTUnwrap(page.items.last)
+        XCTAssertEqual(entry.preview?.text, "Полный текст записи")
+        XCTAssertEqual(entry.linkedCards.map(\.type), [.project, .person])
+        XCTAssertEqual(entry.linkedCards.map(\.title), ["Атлас", "Анна"])
+        XCTAssertEqual(entry.linkedCards.last?.key, old.key)
+        XCTAssertTrue(entry.linkedCards.allSatisfy { !$0.completed && $0.preview == nil })
+    }
+
     func testScopeChangeClearsQueryAndIgnoresInFlightPage() async throws {
         let fixture = SearchFixture()
         let search = model(fixture)

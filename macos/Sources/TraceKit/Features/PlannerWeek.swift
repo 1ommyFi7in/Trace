@@ -6,8 +6,12 @@ struct PlannerFilters: Equatable {
     var project: UUID?
     var query = ""
 
+    var activeCount: Int {
+        [kind != nil, owner != nil, project != nil].filter { $0 }.count
+    }
+
     var isEmpty: Bool {
-        kind == nil && owner == nil && project == nil && !LocalListFilter.active(query)
+        activeCount == 0 && !LocalListFilter.active(query)
     }
 
     func available(in snapshot: PlannerSnapshot) -> Bool {
@@ -73,10 +77,20 @@ struct PlannerWeek {
         }
     }
 
+    // Keep weekend tasks visible without using two empty columns.
+    var columns: Range<Int> {
+        byDay.suffix(2).allSatisfy(\.isEmpty) ? 0..<5 : days.indices
+    }
+
+    func tasks(for group: PlannerWorkload, on day: Int) -> [PlannerTask] {
+        byDay[day].filter { $0.entry.ownerId == group.id }
+    }
+
     func workload(in queue: PlannerQueue, snapshot: PlannerSnapshot) -> [PlannerWorkload] {
         Dictionary(grouping: tasks(in: queue), by: { $0.entry.ownerId }).map { owner, tasks in
-            PlannerWorkload(id: owner, title: snapshot.owner(owner), tasks: tasks)
+            PlannerWorkload(id: owner, title: snapshot.owner(owner), tasks: tasks, estimate: PlannerEstimate(tasks))
         }.sorted {
+            if $0.estimate.minutes != $1.estimate.minutes { return $0.estimate.minutes > $1.estimate.minutes }
             if $0.tasks.count != $1.tasks.count { return $0.tasks.count > $1.tasks.count }
             return $0.title.localizedStandardCompare($1.title) == .orderedAscending
         }
@@ -87,4 +101,29 @@ struct PlannerWorkload: Identifiable {
     let id: UUID?
     let title: String
     let tasks: [PlannerTask]
+    let estimate: PlannerEstimate
+}
+
+struct PlannerEstimate {
+    let minutes: Int
+    let unestimated: Int
+
+    init(_ tasks: [PlannerTask]) {
+        let estimates = tasks.compactMap { $0.entry.durationMinutes }
+        minutes = estimates.reduce(0, +)
+        unestimated = tasks.count - estimates.count
+    }
+
+    var duration: String {
+        if minutes == 0 { return "—" }
+        if minutes < 60 { return "\(minutes) мин" }
+        let hours = "\(minutes / 60) ч"
+        return minutes.isMultiple(of: 60) ? hours : hours + " \(minutes % 60) мин"
+    }
+
+    var label: String {
+        if unestimated == 0 { return duration }
+        let missing = "Без оценки · \(unestimated)"
+        return minutes == 0 ? missing : duration + ", " + missing
+    }
 }

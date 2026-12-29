@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 QUEUE=sorted(Path('tasks').glob('[0-9][0-9]-*.md'))
 STATE=Path('.agent')
-LAST_TASK=24
+LAST_TASK=26
 def demand(ok,msg):
     if not ok: raise SystemExit(msg)
 def num(task): return task.name[:2]
@@ -37,18 +37,18 @@ docs/CONTRACTS.md, docs/TESTING.md{', '+str(prev) if pos else ''} и {t}. {scope
 «## Точка продолжения» в текущем билете. Укажи следующий шаг и актуальный номер его строки в билете.
 Проверь реальный код и состояние git. Сохрани чужие изменения. Напиши тесты, реализуй,
 запусти проверки, разбери ошибки и исправь причины. Подготовь {handoff(t)}, включая
-результаты и ограничения. Запусти make verify TASK={num(t)}. Если окружение не позволяет
+результаты и ограничения. Запусти task verify TASK={num(t)}. Если окружение не позволяет
 проверить результат, опиши BLOCKED и точную команду для повтора. Не редактируй .agent,
-не запускай рекурсивно make agent. Не трогай prod и личные данные.\n\n"""+t.read_text()
+не запускай рекурсивно task agent. Не трогай prod и личные данные.\n\n"""+t.read_text()
 def verify(t):
     n=int(num(t))
     STATE.mkdir(exist_ok=True)
     evidence(t).unlink(missing_ok=True)
     demand(all(passed(p) for p in QUEUE[:n-1]),'Сначала пройди предыдущие задачи')
-    cmds=[['make','check'],['make','doctor'],['make','test-db']]
-    if n>=2: cmds.append(['make','test-go'])
-    if n>=3: cmds.extend([['make','test-swift'],['make','debug']])
-    if n>=10: cmds.append(['make','release'])
+    cmds=[['task','check'],['task','doctor'],['task','test-db']]
+    if n>=2: cmds.append(['task','test-go'])
+    if n>=3: cmds.extend([['task','test-swift'],['task','debug']])
+    if n>=10: cmds.append(['task','release'])
     for i in range(2,n+1):
         script=Path('tests/acceptance')/f'{i:02d}.py'
         demand(script.is_file(),f'Нет приёмочного теста {script}')
@@ -73,17 +73,18 @@ def run():
         for t in QUEUE: print('PASS' if passed(t) else 'OPEN',t.stem)
         return
     t=select()
-    if not t: print(f'Все задачи отмечены PASS. Для регрессии: make verify TASK={LAST_TASK}'); return
+    if not t: print(f'Все задачи отмечены PASS. Для регрессии: task verify TASK={LAST_TASK}'); return
     if action=='prompt':
         print(prompt(t, continue_queue=os.getenv('TASK','next')=='next'))
         return
     if action=='verify': verify(t); return
     demand(action=='agent','Недопустимая команда')
+    demand(not os.getenv('TRACE_AGENT_ACTIVE'),'Рекурсивный запуск task agent запрещён')
     engine=os.getenv('ENGINE','codex')
     model=os.getenv('MODEL','')
     adapters={'codex':['codex','exec','--sandbox','workspace-write'],
               'claude':['claude','-p'],'gemini':['gemini','-p']}
-    demand(engine in adapters,'Для другого клиента используй make prompt')
+    demand(engine in adapters,'Для другого клиента используй task prompt')
     count=int(os.getenv('COUNT','1'))
     demand(1<=count<=LAST_TASK and (count==1 or os.getenv('TASK','next')=='next'),
            f'COUNT=1..{LAST_TASK} только c TASK=next')
@@ -95,8 +96,8 @@ def run():
         cmd=adapters[engine]+flags+[prompt(t)] if engine=='codex' else [engine]+flags+['-p',prompt(t)]
         print('START',num(t),engine,model or 'default',flush=True)
         evidence(t).unlink(missing_ok=True)
-        subprocess.run(cmd,check=True)
-        demand(passed(t),f'Нет PASS. Проверь handoff, изменения и запусти make verify TASK={num(t)} в разрешённой среде.')
+        subprocess.run(cmd,check=True,env=dict(os.environ,TRACE_AGENT_ACTIVE='1'))
+        demand(passed(t),f'Нет PASS. Проверь handoff, изменения и запусти task verify TASK={num(t)} в разрешённой среде.')
 if __name__=='__main__':
     try: run()
     except (OSError,subprocess.CalledProcessError) as e:

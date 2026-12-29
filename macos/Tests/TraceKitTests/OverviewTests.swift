@@ -24,6 +24,37 @@ final class OverviewTests: XCTestCase {
         XCTAssertTrue(OverviewView.calendarDate(date, zone: try XCTUnwrap(TimeZone(identifier: "America/New_York"))).contains("31 декабря"))
     }
 
+    func testFocusFiltersSeparateWaitingAndToday() throws {
+        let entries = try decodeEntries()
+        let waiting = try JSONDecoder().decode(TraceEntry.self, from: Data(
+            rawEntry(index: 4, private: false).replacingOccurrences(of: "inbox", with: "waiting").utf8
+        ))
+        let groups: [FocusGroup: [TraceEntry]] = [
+            .overdue: [entries[0]], .today: [entries[2], waiting]
+        ]
+        XCTAssertEqual(FocusFilterChoice.waiting.sections(groups).flatMap(\.entries), [waiting])
+        XCTAssertEqual(FocusFilterChoice.today.sections(groups).flatMap(\.entries), [entries[2], waiting])
+        XCTAssertEqual(FocusFilterChoice.all.sections(groups).flatMap(\.entries), [entries[0], entries[2], waiting])
+        XCTAssertTrue(FocusFilterChoice.undated.sections(groups).isEmpty)
+    }
+
+    @MainActor
+    func testOverviewCompletionRequiresCurrentScopeAndMatchingEntryWithoutDraft() throws {
+        let scope = SharedSearchScope(workspace: UUID(), database: "first")
+        let day = OverviewDay(scope: scope, now: Date(), zone: .current, focusZone: .current, entryChange: 0)
+        let source = rawEntry(index: 1, private: false).replacingOccurrences(of: "inbox", with: "action")
+        let entry = try JSONDecoder().decode(TraceEntry.self, from: Data(source.utf8))
+        let priorities = [OverviewPriority(entry: entry, group: .overdue)]
+        XCTAssertTrue(OverviewModel.canComplete(entry, in: priorities, day: day, scope: scope, hasDraft: false))
+        XCTAssertFalse(OverviewModel.canComplete(entry, in: priorities, day: day, scope: nil, hasDraft: false))
+        XCTAssertFalse(OverviewModel.canComplete(entry, in: priorities, day: day, scope: scope, hasDraft: true))
+        XCTAssertFalse(OverviewModel.canComplete(entry, in: [], day: day, scope: scope, hasDraft: false))
+        let stale = try JSONDecoder().decode(TraceEntry.self, from: Data(
+            source.replacingOccurrences(of: "\"revision\":1", with: "\"revision\":2").utf8
+        ))
+        XCTAssertFalse(OverviewModel.canComplete(stale, in: priorities, day: day, scope: scope, hasDraft: false))
+    }
+
     @MainActor
     func testBackgroundReadAllowsOneActionAndDoesNotQueueAcrossRestore() async throws {
         try await withFixture { directory in
@@ -40,7 +71,7 @@ final class OverviewTests: XCTestCase {
                         ;;
                     backup.restore) data='{"workspace":"00000000-0000-4000-8000-000000000001","database":"trace_abcdef1234567890"}' ;;
                     entries.create) data='{"id":"00000000-0000-4000-8000-000000000001","revision":1}' ;;
-                    health) data='{"profile":"dev","connected":true,"schema":1,"workspace":"00000000-0000-4000-8000-000000000001","database":"trace_abcdef1234567890"}' ;;
+                    health) data='{"profile":"dev","connected":true,"schema":3,"workspace":"00000000-0000-4000-8000-000000000001","database":"trace_abcdef1234567890"}' ;;
                     *) exit 17 ;;
                 esac
                 printf '{"v":1,"id":"%s","ok":true,"result":%s}\n' "$id" "$data"

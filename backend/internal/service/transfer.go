@@ -135,7 +135,7 @@ func (s *Service) export(ctx context.Context, directory string, progress func(st
 	if err != nil {
 		return backup.ExportResult{}, err
 	}
-	metadata, err := s.inspect(ctx)
+	metadata, err := s.inspectActive(ctx)
 	if err != nil {
 		return backup.ExportResult{}, err
 	}
@@ -278,7 +278,7 @@ func (s *Service) verifyCandidate(ctx context.Context, database string) (store.M
 	if err != nil {
 		return store.Metadata{}, err
 	}
-	if err := store.VerifyTables(ctx, pool); err != nil {
+	if err := store.VerifyTables(ctx, pool, metadata.Schema); err != nil {
 		return store.Metadata{}, err
 	}
 	if _, err := store.CheckLedger(ctx, pool, int(metadata.Schema), s.registry); err != nil {
@@ -307,7 +307,7 @@ func (s *Service) migrateCandidate(ctx context.Context, database string, sourceS
 	if metadata.Workspace != workspace {
 		return store.Metadata{}, backup.ErrArchive
 	}
-	if err := store.VerifyTables(ctx, pool); err != nil {
+	if err := store.VerifyTables(ctx, pool, metadata.Schema); err != nil {
 		return store.Metadata{}, err
 	}
 	if sourceSchema < len(s.registry) {
@@ -326,5 +326,5 @@ func (s *Service) migrateCandidate(ctx context.Context, database string, sourceS
 	if _, err := store.CheckLedger(ctx, pool, int(metadata.Schema), s.registry); err != nil {
 		return store.Metadata{}, err
 	}
-	return metadata, store.VerifyTables(ctx, pool)
+	return metadata, store.VerifyTables(ctx, pool, metadata.Schema)
 }

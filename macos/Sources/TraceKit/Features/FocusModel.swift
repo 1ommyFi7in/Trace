@@ -44,6 +44,7 @@ final class FocusModel {
     private var listCursors: [FocusCompletedKind: String] = [:]
     private var showing: Selection?
     var mode = FocusMode.active
+    var activeFilter = FocusFilterChoice.all
     var filters = FocusFilters()
     var onMutation: (@MainActor () -> Void)?
     var onTimeZoneChange: (@MainActor (TimeZone) -> Void)?
@@ -84,6 +85,7 @@ final class FocusModel {
     var canLoadMore: Bool { mode == .active ? nextCursor != nil : !listCursors.isEmpty }
 
     func reset() {
+        activeFilter = .all
         parser.invalidate()
         generation += 1
         needsRefresh = false

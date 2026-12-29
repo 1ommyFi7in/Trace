@@ -472,7 +472,7 @@ def catalog_bindings(plan, pages, source_id, create_catalogs, maps, report):
             identity = stable_id(source_id, table, page.path)
             bindings[table][page.path] = identity
             if table == "people":
-                plan[table].append(dict(id=identity, name=page.title, role="", archived_at=None))
+                plan[table].append(dict(id=identity, name=page.title, role="", archived_at=None, team=""))
             else:
                 plan[table].append(dict(id=identity, title=page.title, lead_id=None,
                                         jira_key=None, state="active", target_date=None,
@@ -593,7 +593,7 @@ def check_cycles(parents):
 def build_plan(root, source_id, *, include_tasks=False, include_attachments=False,
                create_catalogs=False, timezone=None, people_map=None, projects_map=None,
                shared=(), action_sections_only=False, include_orphans=False):
-    """Return row dictionaries for schema v1 and a separate aggregate report."""
+    """Return row dictionaries for the current schema and a separate aggregate report."""
     root = root_path(root)
     if include_orphans and not include_attachments:
         raise VaultError("orphan attachments require attachment import")

@@ -20,7 +20,7 @@ TABLE_COLUMNS = {
     'preferences': 'key,value',
 }
 TABLES = tuple(TABLE_COLUMNS)
-SCHEMA = 1
+SCHEMA = 3
 PROFILE_PORTS = {'dev': 55432, 'prod': 55433}
 COMPOSE_TIMEOUT = 60
 DATABASE_NAME = re.compile(r'trace_[a-f0-9]{16}')
@@ -151,10 +151,10 @@ def choose_test_port(excluded_ports, *, socket_factory=socket.socket):
 
 class Cluster:
     def __init__(self, profile, testroot=None, *, schema_target=SCHEMA, migration_fail=False):
-        require(schema_target == SCHEMA or profile == 'test' and testroot is not None and schema_target == 2,
+        require(schema_target == SCHEMA or profile == 'test' and testroot is not None and schema_target == 4,
                 'Тестовая схема доступна только во временном профиле')
-        require(not migration_fail or schema_target == 2, 'Сбой миграции доступен только тестовой схеме')
-        self.registry = storage_migrations.load(test_v2=schema_target == 2)
+        require(not migration_fail or schema_target == 4, 'Сбой миграции доступен только тестовой схеме')
+        self.registry = storage_migrations.load(test_v4=schema_target == 4)
         self.migration_fail = migration_fail
         self.silent_errors = subprocess.DEVNULL
         self.docker_host = None
@@ -179,7 +179,7 @@ class Cluster:
             fcntl.flock(f, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
             yield
 
-    def compose(self,*args,data=None,stdin=None,stdout=None,stderr=None):
+    def compose(self,*args,data=None,stdin=None,stdout=None,stderr=None,timeout=None):
         env = dict(os.environ,TRACE_PORT=str(self.port),TRACE_ADMIN_FILE=str(self.admin))
         if self.docker_host is not None:
             for key in ('DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH',
@@ -187,11 +187,12 @@ class Cluster:
                 env.pop(key, None)
             env.update(DOCKER_HOST=self.docker_host, COMPOSE_DISABLE_ENV_FILE='1')
         cmd = ['docker','compose','--project-name',self.project,'-f',str(ROOT/'infra/compose.yaml'),*args]
-        timeout = COMPOSE_TIMEOUT
-        if args[0] == 'up':
-            timeout = 140  # Compose itself waits up to 120 seconds for PostgreSQL.
-        elif args[:4] in (('exec', '-T', 'db', 'pg_dump'), ('exec', '-T', 'db', 'pg_restore')):
-            timeout = 900
+        if timeout is None:
+            timeout = COMPOSE_TIMEOUT
+            if args[0] == 'up':
+                timeout = 140  # Compose itself waits up to 120 seconds for PostgreSQL.
+            elif args[:4] in (('exec', '-T', 'db', 'pg_dump'), ('exec', '-T', 'db', 'pg_restore')):
+                timeout = 900
         with subprocess.Popen(cmd, env=env, start_new_session=True,
                               stdin=subprocess.PIPE if data is not None else stdin,
                               stdout=stdout if stdout is not None else subprocess.PIPE,
@@ -208,11 +209,12 @@ class Cluster:
                 raise subprocess.CalledProcessError(process.returncode, cmd, output=output, stderr=errors)
             return output
 
-    def sql(self, stmt, db='postgres', admin=False, transaction=False, stderr=None):
+    def sql(self, stmt, db='postgres', admin=False, transaction=False, stderr=None, *, timeout=None):
         args = ['exec','-T','db','psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U',
                 'postgres' if admin else 'trace_app','-d',db]
         if transaction: args += ['-1']
-        return self.compose(*args,'-f','-', data=(stmt+'\n').encode(), stderr=stderr).decode().strip()
+        return self.compose(*args, '-f', '-', data=(stmt+'\n').encode(), stderr=stderr,
+                            timeout=timeout).decode().strip()
 
     def state(self):
         try:
@@ -246,6 +248,12 @@ class Cluster:
         self.sql(' '.join(f'SELECT {columns} FROM public.{table} LIMIT 0;'
                           for table, columns in TABLE_COLUMNS.items()), name, stderr=stderr)
         storage_migrations.check_ledger(self, name, schema, stderr)
+        if schema >= 2:
+            verify_search = (storage_migrations.ROOT / 'verify_search.sql').read_text()
+            require(self.sql(verify_search, name, stderr=stderr) == 't', 'Неполная схема поиска')
+        if schema >= 3:
+            verify_details = (storage_migrations.ROOT / 'verify_work_details.sql').read_text()
+            require(self.sql(verify_details, name, stderr=stderr) == 't', 'Неполная схема рабочих данных')
         return schema, workspace
 
     def verify(self, name, *, stderr=None):
@@ -289,7 +297,12 @@ class Cluster:
         name = self.state()['database'] if os.path.lexists(self.active) else None
         self.compose('up','-d','--wait','--wait-timeout','120','db')
         if name:
-            self.verify(name)
+            schema, _ = self.verify_metadata(name)
+            if schema < len(self.registry):
+                # The verified pre-migration snapshot is also the source of the
+                # new candidate. Keep the original in history for rollback.
+                snapshot = automatic_backup.save(self, atomic)
+                self._restore(snapshot, active_snapshot=True)
             return
         existing = self.databases()
         if existing:
@@ -323,7 +336,9 @@ class Cluster:
                 if not self.compose('ps', '-a', '-q', 'db').strip():
                     raise BlockingIOError('Контейнер отсутствует, завершите Trace для db-up')
                 self.compose('up', '-d', '--no-recreate', '--wait', '--wait-timeout', '120', 'db')
-                self.verify(name)
+                schema, _ = self.verify_metadata(name)
+                if schema < len(self.registry):
+                    raise BlockingIOError('Для обновления схемы закройте Trace и повторите db-up')
             else:
                 self.start()
 
@@ -352,14 +367,17 @@ class Cluster:
         with self.lock():
             self._restore(source)
 
-    def _restore(self,source):
+    def _restore(self,source, *, active_snapshot=False):
         old=self.state()
         with tempfile.TemporaryDirectory(dir=self.home) as temp:
             dump=Path(temp)/'db'
             m=unpack(source,dump,max_schema=len(self.registry))
             with open(dump, 'rb', opener=regular_file) as f, open(os.devnull,'wb') as sink:
                 self.compose('exec','-T','db','pg_restore','--list',stdin=f,stdout=sink,stderr=self.silent_errors)
-            if m['schema'] < len(self.registry):
+            if active_snapshot:
+                require((m['schema'], m['workspace']) == self.verify_metadata(old['database']),
+                        'Копия не соответствует активной базе')
+            elif m['schema'] < len(self.registry):
                 automatic_backup.save(self, atomic)
             new=self.newdb()
             try:

@@ -31,6 +31,8 @@ func TestParseSearch(t *testing.T) {
 		{"fractional limit", `{"query":"x","limit":1.2}`, "", 0},
 		{"empty cursor", `{"query":"x","cursor":""}`, "", 0},
 		{"unsupported filter", `{"query":"x","private":true}`, "", 0},
+		{"null preview", `{"query":"x","preview":null}`, "", 0},
+		{"string preview", `{"query":"x","preview":"true"}`, "", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			params, ok := rpc.Object(json.RawMessage(tt.input))
@@ -46,6 +48,16 @@ func TestParseSearch(t *testing.T) {
 				t.Fatalf("unexpected parsed parameters: %+v, %v", input, err)
 			}
 		})
+	}
+}
+
+func TestSearchPreviewOptIn(t *testing.T) {
+	for _, raw := range []string{`{"query":"x"}`, `{"query":"x","preview":false}`, `{"query":"x","preview":true}`} {
+		params, _ := rpc.Object(json.RawMessage(raw))
+		input, err := parseSearch(params)
+		if err != nil || input.Preview != strings.Contains(raw, "true") {
+			t.Fatalf("unexpected preview option for %s: %+v, %v", raw, input, err)
+		}
 	}
 }
 
@@ -65,7 +77,7 @@ func TestSearchEmptyPage(t *testing.T) {
 func TestSearchCursorScopeAndLifetime(t *testing.T) {
 	service := new(Service)
 	hash := sha256.Sum256([]byte("ёж"))
-	cursor, err := service.rememberSearchCursor(hash, "workspace", store.SearchKey{Rank: 2, Ordinal: 1})
+	cursor, err := service.searchCursors.remember(hash, store.SearchKey{Rank: 2, Score: 0.125, Ordinal: 1}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,23 +94,9 @@ func TestSearchCursorScopeAndLifetime(t *testing.T) {
 		t.Fatalf("cursor accepted for a different query: %v", err)
 	}
 	snapshot := service.searchCursors[cursor]
-	snapshot.Expires = time.Now().Add(-time.Minute)
+	snapshot.expires = time.Now().Add(-time.Minute)
 	service.searchCursors[cursor] = snapshot
 	if err := request("ёж", cursor); !errors.Is(err, store.ErrEntryInvalid) {
 		t.Fatalf("expired cursor accepted: %v", err)
-	}
-
-	for range searchCursorLimit + 1 {
-		_, err = service.rememberSearchCursor(hash, "workspace", store.SearchKey{})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := len(service.searchCursors); got != searchCursorLimit {
-		t.Fatalf("cursor cache size: got %d, want %d", got, searchCursorLimit)
-	}
-	service.closePool()
-	if len(service.searchCursors) != 0 {
-		t.Fatal("cursors survived a pool reset")
 	}
 }

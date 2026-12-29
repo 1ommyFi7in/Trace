@@ -11,6 +11,7 @@ struct TraceMarkdownEditor: View {
     var placeholder: String? = nil
     var focusChanged: ((Bool) -> Void)? = nil
     var onEscape: (() -> Void)? = nil
+    var showsToolbarLabels = false
 
     @State private var editor = EditorReference()
     @State private var preview = false
@@ -20,7 +21,14 @@ struct TraceMarkdownEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            toolbar
+            if showsToolbarLabels {
+                ViewThatFits(in: .horizontal) {
+                    labeledToolbar.fixedSize()
+                    toolbar
+                }
+            } else {
+                toolbar
+            }
             ZStack(alignment: .topLeading) {
                 TraceMarkdownSource(text: $text, label: label, identifier: identifier,
                                     editor: editor, focus: focus, isFocused: $isFocused, preview: preview,
@@ -51,6 +59,27 @@ struct TraceMarkdownEditor: View {
         .onChange(of: isFocused) { _, focused in focusChanged?(focused) }
     }
 
+    private var labeledToolbar: some View {
+        HStack(spacing: 8) {
+            Button("Редактирование") { setPreview(false) }
+                .disabled(!preview)
+            Button("Предпросмотр") { setPreview(true) }
+                .disabled(preview)
+                .accessibilityIdentifier("markdown-preview-" + identifier)
+                .smokeRenderedLabel("markdown-preview-" + identifier)
+            if !preview {
+                Button("Полужирный") { apply(.bold) }.help(TraceMarkdownCommand.bold.help)
+                Button("Ссылка") { apply(.link) }
+                Button("Список", systemImage: "checkmark") { apply(.checklist) }
+                formatMenu([.italic, .heading, .bullets, .numbered, .code])
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .controlSize(.regular)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+    }
+
     private var toolbar: some View {
         HStack(spacing: 5) {
             if !preview {
@@ -74,14 +103,7 @@ struct TraceMarkdownEditor: View {
             Spacer(minLength: 0)
             let title = preview ? "Редактировать Markdown" : "Предпросмотр Markdown"
             Button(title, systemImage: preview ? "pencil" : "eye") {
-                preview.toggle()
-                if preview {
-                    if editor.view?.window?.firstResponder === editor.view {
-                        editor.view?.window?.makeFirstResponder(nil)
-                    }
-                } else {
-                    editor.view?.requestInitialFocus = true
-                }
+                setPreview(!preview)
             }
             .labelStyle(.iconOnly)
             .help(title)
@@ -91,6 +113,17 @@ struct TraceMarkdownEditor: View {
         .controlSize(.small)
         .padding(.horizontal, 4)
         .padding(.top, 3)
+    }
+
+    private func setPreview(_ value: Bool) {
+        preview = value
+        if preview {
+            if editor.view?.window?.firstResponder === editor.view {
+                editor.view?.window?.makeFirstResponder(nil)
+            }
+        } else {
+            editor.view?.requestInitialFocus = true
+        }
     }
 
     private func formatMenu(_ commands: [TraceMarkdownCommand]) -> some View {
@@ -106,11 +139,13 @@ struct TraceMarkdownEditor: View {
         .help("Форматирование Markdown")
     }
 
+    private func apply(_ command: TraceMarkdownCommand) {
+        editor.view?.window?.makeFirstResponder(editor.view)
+        editor.view?.apply(command)
+    }
+
     private func formatButton(_ command: TraceMarkdownCommand) -> some View {
-        Button(command.label, systemImage: command.symbol) {
-            editor.view?.window?.makeFirstResponder(editor.view)
-            editor.view?.apply(command)
-        }
+        Button(command.label, systemImage: command.symbol) { apply(command) }
         .labelStyle(.iconOnly)
         .help(command.help)
     }

@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"local/trace/migrations"
 )
 
 var ErrSchema = errors.New("incompatible schema")
@@ -66,6 +68,11 @@ func Inspect(ctx context.Context, pool *pgxpool.Pool) (Metadata, error) {
 	if err := rows.Err(); err != nil {
 		return Metadata{}, schemaError(err)
 	}
+	if schema >= 3 {
+		if err := verifyWorkDetailsCatalog(ctx, pool); err != nil {
+			return Metadata{}, err
+		}
+	}
 	return Metadata{Schema: schema, Workspace: workspace.String(), PostgresVersion: version}, nil
 }
 
@@ -80,8 +87,8 @@ func schemaError(err error) error {
 	return err
 }
 
-// VerifyTables checks the base v1 relations before publishing a restored snapshot.
-func VerifyTables(ctx context.Context, pool *pgxpool.Pool) error {
+// VerifyTables checks required relations before publishing a restored snapshot.
+func VerifyTables(ctx context.Context, pool *pgxpool.Pool, schema int32) error {
 	_, err := pool.Exec(ctx, `
 		SELECT e.id, e.kind, e.body, e.project_id, e.owner_id, e.parent_id, e.private,
 		       e.due_at, e.follow_up_at, e.done_at, e.created_at, e.updated_at, e.revision,
@@ -97,5 +104,77 @@ func VerifyTables(ctx context.Context, pool *pgxpool.Pool) error {
 		CROSS JOIN public.attachments AS a
 		CROSS JOIN public.preferences AS f
 		LIMIT 0;`)
-	return schemaError(err)
+	if err != nil || schema < 2 {
+		return schemaError(err)
+	}
+	if err := VerifySearch(ctx, pool); err != nil || schema < 3 {
+		return err
+	}
+	return checkCatalog(ctx, pool, migrations.VerifyWorkDetailsSQL)
+}
+
+// Health must remain available when maintenance holds an exclusive table
+// lock. pg_get_expr opens the relation, so check only catalog rows here.
+func verifyWorkDetailsCatalog(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkCatalog(ctx, pool, `
+		SELECT NOT EXISTS (
+		  SELECT FROM (VALUES
+		    ('public.entries', 'duration_minutes', 'integer'::regtype, false, 'entries_duration_minutes_check'),
+		    ('public.entries', 'meeting_type', 'text'::regtype, false, 'entries_meeting_type_check'),
+		    ('public.people', 'team', 'text'::regtype, true, 'people_team_check')
+		  ) AS expected(relation, column_name, data_type, required, constraint_name)
+		  WHERE NOT EXISTS (
+		    SELECT FROM pg_catalog.pg_attribute AS col
+		    JOIN pg_catalog.pg_constraint AS chk ON chk.conrelid = col.attrelid AND chk.conkey = ARRAY[col.attnum]
+		    LEFT JOIN pg_catalog.pg_attrdef AS def ON def.adrelid = col.attrelid AND def.adnum = col.attnum
+		    WHERE col.attrelid = to_regclass(expected.relation) AND col.attname = expected.column_name
+		      AND col.atttypid = expected.data_type AND col.attnotnull = expected.required
+		      AND col.atthasdef = expected.required AND NOT col.attisdropped
+		      AND (def.adbin IS NOT NULL) = expected.required
+		      AND chk.contype = 'c' AND chk.conname = expected.constraint_name AND chk.convalidated
+		      AND chk.conbin IS NOT NULL
+		  )
+		);`)
+}
+
+func VerifySearchCatalog(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkCatalog(ctx, pool, `
+		SELECT to_regprocedure('public.trace_search_hex(text)') IS NOT NULL
+		   AND EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname = 'pg_trgm'
+		               AND extnamespace = 'public'::regnamespace)
+		   AND NOT EXISTS (
+		     SELECT FROM (VALUES ('people'), ('projects'), ('entries')) AS docs(table_name)
+		     CROSS JOIN (VALUES ('russian'), ('english'), ('literal')) AS modes(mode_name)
+		     WHERE NOT EXISTS (
+		       SELECT FROM pg_catalog.pg_index AS idx
+		       JOIN pg_catalog.pg_class AS rel ON rel.oid = idx.indexrelid
+		       JOIN pg_catalog.pg_am AS am ON am.oid = rel.relam
+		       JOIN pg_catalog.pg_opclass AS ops ON ops.oid = idx.indclass[0]
+		       WHERE idx.indrelid = to_regclass('public.' || docs.table_name)
+		         AND rel.relname = docs.table_name || '_search_' || modes.mode_name
+		         AND idx.indisvalid AND idx.indisready AND idx.indnatts = 1
+		         AND idx.indpred IS NOT NULL AND idx.indexprs IS NOT NULL
+		         AND am.amname = 'gin'
+		         AND CASE WHEN modes.mode_name = 'literal' THEN
+		               ops.opcnamespace = 'public'::regnamespace AND ops.opcname = 'gin_trgm_ops'
+		             ELSE
+		               ops.opcnamespace = 'pg_catalog'::regnamespace AND ops.opcname = 'tsvector_ops'
+		             END
+		     )
+		   );`)
+}
+
+func VerifySearch(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkCatalog(ctx, pool, migrations.VerifySearchSQL)
+}
+
+func checkCatalog(ctx context.Context, pool *pgxpool.Pool, query string) error {
+	var ready bool
+	if err := pool.QueryRow(ctx, query).Scan(&ready); err != nil {
+		return schemaError(err)
+	}
+	if !ready {
+		return ErrSchema
+	}
+	return nil
 }

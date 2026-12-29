@@ -20,110 +20,71 @@ struct DirectoryView: View {
     @State private var showEditor = false
     @State private var preparedMeeting: (TraceProject, String)?
     @State private var confirmArchive = false
-    @State private var query = ""
+    @State private var selection = DirectoryFilters()
+    private let pageWidth: CGFloat = 1080
     @State private var detailPresented = false
     @State private var wide = false
     @FocusState private var searchFocused: Bool
     @State private var focusSearchOnAppear = false
 
     private var visibleItems: [DirectoryItem] {
-        model.items.filter { item in
-            switch item {
-            case .person(let person):
-                return LocalListFilter.includes(query, values: [person.name, person.role])
-            case .project(let project):
-                return LocalListFilter.includes(query, values: [project.title, project.jiraKey ?? ""])
+        model.items.filter(selection.matches)
+    }
+
+    private func choices(_ field: KeyPath<TracePerson, String>, selected: String) -> [String] {
+        var names = Set(model.items.compactMap { item -> String? in
+            guard case .person(let person) = item else { return nil }
+            return person[keyPath: field]
+        })
+        names.insert(selected)
+        names.remove("")
+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    @ViewBuilder private var teamFilter: some View {
+        let teams = choices(\.team, selected: selection.team)
+        if !teams.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                if teams.count <= 4 {
+                    HStack(spacing: TraceSpacing.inline) {
+                        teamButton("", title: "Все команды")
+                        ForEach(teams, id: \.self) { team in
+                            teamButton(team, title: team)
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                Picker("Команда", selection: $selection.team) {
+                    Text("Все команды").tag("")
+                    ForEach(teams, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .frame(minWidth: 128, maxWidth: 200)
+                .smokeRenderedLabel("directory-team-picker")
             }
         }
     }
 
+    private func teamButton(_ team: String, title: String) -> some View {
+        let selected = selection.team == team
+        return Button(title) { selection.team = team }
+            .traceAction(primary: selected)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .smokeRenderedLabel("directory-team:" + (team.isEmpty ? "all" : team))
+    }
+
     var body: some View {
-        TraceRecordSplit(detailPresented: $detailPresented, hasDetail: model.selected != nil,
-                         accessibilityPrefix: "directory", onBack: requestSearchFocus, find: showSearch,
-                         onWidthClassChange: { wide = $0 }) {
-            VStack(spacing: 0) {
-                TraceListSearch(query: $query, label: model.kind == .people ? "Найти человека" : "Найти проект",
-                                identifier: "directory-search", focus: $searchFocused, submit: {
-                    if let first = visibleItems.first { choose(first.id) }
-                })
-                    .padding([.horizontal, .top], TraceSpacing.related)
-                    .smokeRenderedLabel("directory-search")
-                    .task(id: focusSearchOnAppear) {
-                        guard focusSearchOnAppear else { return }
-                        searchFocused = true
-                        focusSearchOnAppear = false
-                    }
-                TraceChoiceRow {
-                    Button(model.kind == .people ? "Добавить человека" : "Добавить проект", systemImage: "plus") {
-                        edit(nil)
-                    }
-                    .traceAction()
-                    .disabled(model.busy)
-                    .smokeRenderedLabel("directory-add")
-                    Toggle("С архивом", isOn: $model.showArchived)
-                        .toggleStyle(.checkbox)
-                        .accessibilityLabel("Показать архив")
-                        .help("Показать архивные карточки")
-                        .disabled(model.busy)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(TraceSpacing.related)
-                Divider()
-                if let error = model.error {
-                    VStack(alignment: .leading, spacing: 6) {
-                        TraceNotice(message: error)
-                        Button("Повторить") { Task { await model.refresh() } }
-                    }
-                    .padding(10)
-                }
-                if visibleItems.isEmpty && !model.busy && model.error == nil {
-                    if LocalListFilter.active(query) {
-                        ContentUnavailableView {
-                            Label("Ничего не найдено", systemImage: "magnifyingglass")
-                        } actions: {
-                            Button("Очистить поиск") { query = "" }
-                        }
-                    } else {
-                        ContentUnavailableView {
-                            Label(model.kind == .people ? "Список людей пуст" : "Список проектов пуст",
-                                  systemImage: model.kind == .people ? "person.2" : "folder")
-                        }
-                    }
-                } else {
-                    List(selection: Binding(get: {
-                        (wide || detailPresented) && visibleItems.contains(where: { $0.id == model.selected?.id })
-                            ? model.selected?.id : nil
-                    }, set: { id in
-                        if let id { choose(id) }
-                    })) {
-                        ForEach(visibleItems) { item in
-                            HStack(alignment: .center, spacing: TraceSpacing.related) {
-                                DirectoryGlyph(item: item, size: 32)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.title).font(.body.weight(.medium)).lineLimit(2)
-                                    if case .person(let person) = item, !person.role.isEmpty {
-                                        Text(person.role).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    } else if case .project(let project) = item {
-                                        Text(ProjectState(rawValue: project.state)?.title ?? project.state)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .traceRecordRow()
-                            .tag(item.id)
-                            .smokeRenderedLabel("directory-row:" + item.title)
-                        }
-                    }
-                    .traceRecordList()
-                }
-                if model.cursor != nil {
-                    Button("Показать ещё") { Task { await model.loadMore() } }
-                        .disabled(model.busy)
-                        .padding(8)
+        GeometryReader { geometry in
+            let page = geometry.size.width >= pageWidth
+            TraceRecordSplit(detailPresented: $detailPresented, hasDetail: model.selected != nil,
+                             accessibilityPrefix: "directory", onBack: requestSearchFocus, find: showSearch,
+                             onWidthClassChange: { wide = $0 }, pageLayoutWidth: pageWidth) {
+                records(page: page)
+            } detail: {
+                GeometryReader { size in
+                    card(compact: size.size.width < 510, page: page)
                 }
             }
-        } detail: {
-            card
         }
         .traceSectionBackground()
         .onChange(of: model.selected?.id, initial: true) { _, id in
@@ -158,26 +119,188 @@ struct DirectoryView: View {
         }
     }
 
-    @ViewBuilder private var card: some View {
+    private func records(page: Bool) -> some View {
+        VStack(alignment: .leading, spacing: page ? TraceSpacing.panel : 0) {
+            if page {
+                TracePageHeader(title: model.kind == .people ? "Люди" : "Проекты",
+                                subtitle: model.kind == .people
+                                    ? "Команды, встречи 1:1 и открытые договорённости."
+                                    : "Сроки, открытые вопросы и участники проектов.",
+                                eyebrow: "Контекст") {
+                    createButton
+                }
+            }
+            filters(page: page)
+                .padding(page ? 0 : TraceSpacing.related)
+            if !page { Divider() }
+            if let error = model.error {
+                VStack(alignment: .leading, spacing: 6) {
+                    TraceNotice(message: error)
+                    Button("Повторить") { Task { await model.refresh() } }
+                }
+                .padding(TraceSpacing.related)
+            }
+            directoryList(page: page)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if model.cursor != nil {
+                Button("Показать ещё") { Task { await model.loadMore() } }
+                    .disabled(model.busy)
+                    .padding(8)
+            }
+        }
+    }
+
+    private var createButton: some View {
+        Button(model.kind == .people ? "Добавить человека" : "Добавить проект", systemImage: "plus") {
+            edit(nil)
+        }
+        .traceAction(primary: true)
+        .disabled(model.busy)
+        .smokeRenderedLabel("directory-add")
+    }
+
+    private func filters(page: Bool) -> some View {
+        let roles = choices(\.role, selected: selection.role)
+        let layout = page ? AnyLayout(HStackLayout(alignment: .top, spacing: TraceSpacing.inline))
+                          : AnyLayout(VStackLayout(alignment: .leading, spacing: TraceSpacing.inline))
+        return layout {
+            if model.kind == .people {
+                teamFilter.frame(maxWidth: page ? 400 : .infinity, alignment: .leading)
+            }
+            TraceListSearch(query: $selection.query, label: model.kind == .people ? "Поиск по имени" : "Найти проект",
+                            identifier: "directory-search", focus: $searchFocused, submit: {
+                if let first = visibleItems.first { choose(first.id) }
+            })
+            .smokeRenderedLabel("directory-search")
+            .task(id: focusSearchOnAppear) {
+                guard focusSearchOnAppear else { return }
+                searchFocused = true
+                focusSearchOnAppear = false
+            }
+            TraceChoiceRow {
+                if !page { createButton }
+                if model.kind == .projects {
+                    Picker("Статус", selection: $selection.state) {
+                        Text("Все статусы").tag(ProjectState?.none)
+                        ForEach(ProjectState.allCases) { Text($0.title).tag(Optional($0)) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 150)
+                } else if !roles.isEmpty {
+                    Picker("Роль", selection: $selection.role) {
+                        Text("Все роли").tag("")
+                        ForEach(roles, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 200)
+                }
+                Toggle("С архивом", isOn: $model.showArchived)
+                    .toggleStyle(.checkbox)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .smokeRenderedLabel("directory-archive")
+                    .accessibilityLabel("Показать архив")
+                    .help("Показать архивные карточки")
+                    .disabled(model.busy)
+            }
+        }
+    }
+
+    @ViewBuilder private func directoryList(page: Bool) -> some View {
+        if visibleItems.isEmpty && !model.busy && model.error == nil {
+            if selection.active {
+                ContentUnavailableView {
+                    Label("Ничего не найдено", systemImage: "magnifyingglass")
+                } actions: {
+                    Button("Сбросить фильтры") {
+                        selection = DirectoryFilters()
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(model.kind == .people ? "Список людей пуст" : "Список проектов пуст",
+                          systemImage: model.kind == .people ? "person.2" : "folder")
+                }
+            }
+        } else {
+            List(selection: Binding(get: {
+                (wide || detailPresented) && visibleItems.contains(where: { $0.id == model.selected?.id })
+                    ? model.selected?.id : nil
+            }, set: { id in
+                if let id { choose(id) }
+            })) {
+                ForEach(visibleItems) { item in
+                    HStack(alignment: .center, spacing: TraceSpacing.related) {
+                        DirectoryGlyph(item: item, size: 32)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                            if case .person(let person) = item, !person.subtitle.isEmpty {
+                                Text(person.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .help(person.subtitle)
+                            } else if case .project(let project) = item {
+                                let subtitle = [project.jiraKey, project.targetDate.map { "Срок " + $0 }]
+                                    .compactMap { $0 }.joined(separator: " · ")
+                                if !subtitle.isEmpty {
+                                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if item.archived {
+                            statusBadge("Архив", tint: TraceTheme.muted)
+                        } else if case .project(let project) = item {
+                            statusBadge(ProjectState(rawValue: project.state)?.title ?? project.state,
+                                        tint: project.state == ProjectState.active.rawValue
+                                            ? TraceTheme.accent : TraceTheme.muted)
+                        }
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .traceRecordRow()
+                    .frame(minHeight: page ? 72 : 54)
+                    .tag(item.id)
+                    .smokeRenderedLabel("directory-row:" + item.title)
+                }
+            }
+            .traceRecordList()
+            .traceSurface(if: page)
+        }
+    }
+
+    private func statusBadge(_ title: String, tint: Color) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder private func card(compact: Bool, page: Bool) -> some View {
         if let item = model.selected {
             ScrollView {
-                VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                VStack(alignment: .leading, spacing: compact ? TraceSpacing.inline : TraceSpacing.related) {
                     HStack(alignment: .top, spacing: TraceSpacing.related) {
-                        DirectoryGlyph(item: item, size: 40)
-                        VStack(alignment: .leading, spacing: 4) {
+                        DirectoryGlyph(item: item, size: page ? 48 : compact ? 34 : 40)
+                        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
                             Text(item.title)
-                                .font(.title2.weight(.semibold))
+                                .font(.system(size: page ? 36 : 22, weight: .semibold))
+                                .tracking(page ? -1.4 : 0)
                                 .accessibilityAddTraits(.isHeader)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .smokeRenderedLabel(item.title)
                             switch item {
                             case .person(let person):
-                                if !person.role.isEmpty { Text(person.role).foregroundStyle(.secondary) }
+                                if !person.subtitle.isEmpty { Text(person.subtitle).foregroundStyle(.secondary) }
                             case .project(let project):
-                                Text(ProjectState(rawValue: project.state)?.title ?? project.state)
-                                    .foregroundStyle(.secondary)
-                                if let date = project.targetDate { LabeledContent("Срок", value: date) }
-                                if let jira = project.jiraKey { Text(jira).textSelection(.enabled) }
+                                TraceChoiceRow {
+                                    Text(ProjectState(rawValue: project.state)?.title ?? project.state)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize()
+                                    if let jira = project.jiraKey { Text(jira).textSelection(.enabled) }
+                                    if let date = project.targetDate {
+                                        Text("Срок " + date).foregroundStyle(.secondary).fixedSize()
+                                    }
+                                }
+                                .font(.callout)
                             }
                             if item.archived {
                                 Label("В архиве", systemImage: "archivebox")
@@ -187,41 +310,51 @@ struct DirectoryView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    TraceChoiceRow {
-                        Button("Изменить", systemImage: "square.and.pencil") { edit(item) }
-                            .traceAction()
-                            .help("Изменить карточку")
-                            .accessibilityLabel("Изменить карточку")
-                            .smokeRenderedLabel("directory-edit")
+                    HStack(spacing: TraceSpacing.inline) {
                         if case .person(let person) = item, let startPersonMeeting, person.archivedAt == nil {
                             Button("Встреча 1:1…", systemImage: "person.2") { startPersonMeeting(person) }
-                                .traceAction()
+                                .traceAction(primary: true)
                                 .help("Общая встреча 1:1")
                                 .smokeRenderedLabel("directory-person-meeting")
                         }
                         if case .project(let project) = item, let startProjectMeeting,
                            project.archivedAt == nil, project.state == ProjectState.active.rawValue {
                             Button("Встреча по проекту…", systemImage: "person.3") { startProjectMeeting(project) }
-                                .traceAction()
+                                .traceAction(primary: true)
+                                .help("Назначить встречу по проекту")
                                 .smokeRenderedLabel("directory-project-meeting")
                         }
+                        Spacer(minLength: 0)
+                        Button { edit(item) } label: {
+                            if compact { Image(systemName: "square.and.pencil") }
+                            else { Label("Изменить", systemImage: "square.and.pencil") }
+                        }
+                        .traceAction()
+                        .help("Изменить карточку")
+                        .accessibilityLabel("Изменить карточку")
+                        .smokeRenderedLabel("directory-edit")
                         if !item.archived {
-                            Menu("Действия", systemImage: "ellipsis.circle") {
+                            Menu {
                                 Button("Переместить в архив", systemImage: "archivebox") { confirmArchive = true }
+                            } label: {
+                                if compact { Image(systemName: "ellipsis.circle") }
+                                else { Label("Действия", systemImage: "ellipsis.circle") }
                             }
+                            .help("Действия с карточкой")
+                            .accessibilityLabel("Действия с карточкой")
                         }
                     }
                     .disabled(model.busy)
-                    Divider()
+                    if !page { Divider() }
                     relatedControls
-                    related
+                    related(compact: compact, page: page)
                     if model.relatedCursor != nil || model.memberCursor != nil {
                         Button("Показать ещё") { Task { await model.loadMoreRelated() } }
                             .disabled(model.busy)
                     }
                 }
-                .frame(maxWidth: 640, alignment: .leading)
-                .padding(TraceSpacing.section)
+                .frame(maxWidth: page ? .infinity : 640, alignment: .leading)
+                .padding(page ? 0 : compact ? TraceSpacing.related : TraceSpacing.section)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
@@ -256,48 +389,77 @@ struct DirectoryView: View {
         .disabled(model.busy)
     }
 
-    @ViewBuilder private var related: some View {
+    @ViewBuilder private func related(compact: Bool, page: Bool) -> some View {
         if model.tab == .summary {
-            ProjectSummaryView(model: model, openEntry: openEntry)
+            ProjectSummaryView(model: model, openEntry: openEntry, compact: compact, page: page)
                 .id(model.selected?.id)
         } else if let error = model.relatedError {
             TraceNotice(message: error)
             Button("Повторить") { Task { await model.refresh() } }
         } else if model.tab == .members, !model.members.isEmpty {
-            ForEach(model.members) { person in
-                Button {
-                    openPerson(person.id)
-                } label: {
-                    HStack {
-                        Label(person.name, systemImage: "person")
-                        Spacer()
-                        if person.archivedAt != nil { Text("Архив").foregroundStyle(.secondary) }
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                ForEach(model.members) { person in
+                    if person.id != model.members.first?.id { Divider() }
+                    Button {
+                        openPerson(person.id)
+                    } label: {
+                        HStack {
+                            DirectoryGlyph(item: .person(person), size: 32)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(person.name).font(.system(size: 13, weight: .semibold))
+                                if !person.subtitle.isEmpty {
+                                    Text(person.subtitle).font(.caption).foregroundStyle(TraceTheme.muted)
+                                }
+                            }
+                            Spacer()
+                            if person.archivedAt != nil { Text("Архив").foregroundStyle(.secondary) }
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, TraceSpacing.related)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(page ? TraceSpacing.panel : 0)
+            .traceSurface(if: page)
         } else if !model.linkedEntries.isEmpty {
-            ForEach(model.linkedEntries) { entry in
-                Button {
-                    openEntry(EntryDestination(entry))
-                } label: {
-                    HStack {
-                        Image(systemName: entry.doneAt == nil ? "doc.text" : "checkmark.circle")
-                            .foregroundStyle(.secondary)
-                        Text(TraceMarkdown.summary(entry.body)).lineLimit(2).smokeRenderedLabel(entry.body)
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                ForEach(model.linkedEntries) { entry in
+                    if entry.id != model.linkedEntries.first?.id { Divider() }
+                    Button {
+                        openEntry(EntryDestination(entry))
+                    } label: {
+                        HStack {
+                            Image(systemName: entry.doneAt == nil ? "doc.text" : "checkmark.circle")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(TraceMarkdown.summary(entry.body))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(2)
+                                    .smokeRenderedLabel(entry.body)
+                                HStack {
+                                    if let date = entry.creationDate {
+                                        Text(date, format: .dateTime.day().month(.wide))
+                                    }
+                                    Text(EntryPresentation.presentation(entry.kind).title)
+                                }
+                                .font(.caption)
+                                .foregroundStyle(TraceTheme.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, TraceSpacing.related)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(page ? TraceSpacing.panel : 0)
+            .traceSurface(if: page)
         } else if model.busy {
             ProgressView().controlSize(.small)
         } else {
@@ -390,6 +552,9 @@ struct DirectoryView: View {
     @ViewBuilder private var additionalFields: some View {
         if model.kind == .people {
             TextField("Роль", text: $draft.role)
+            TextField("Команда", text: $draft.team)
+                .accessibilityIdentifier("directory-team-field")
+                .smokeRenderedLabel("directory-team-field")
         } else {
             Picker("Статус", selection: $draft.state) {
                 ForEach(ProjectState.allCases) { Text($0.title).tag($0) }
@@ -451,30 +616,25 @@ struct DirectoryView: View {
     }
 }
 
-private struct DirectoryGlyph: View {
+struct DirectoryGlyph: View {
     let item: DirectoryItem
     let size: CGFloat
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        switch item {
-        case .person(let person):
-            let initials = person.name.split(whereSeparator: \.isWhitespace).prefix(2)
-                .compactMap(\.first).map(String.init).joined().uppercased()
-            Text(initials)
-                .font(.system(size: size * 0.35, weight: .semibold))
-                .foregroundStyle(prominence == .increased ? Color.primary : tint)
-                .frame(width: size, height: size)
-                .background(tint.opacity(0.15), in: Circle())
-                .accessibilityHidden(true)
-        case .project:
-            TraceGlyph(symbol: "folder.fill", tint: item.archived ? .secondary : .teal, size: size)
-        }
+        let initials = item.title.split(whereSeparator: \.isWhitespace).prefix(2)
+            .compactMap(\.first).map(String.init).joined().uppercased()
+        Text(initials)
+            .font(.system(size: size * 0.35, weight: .semibold))
+            .foregroundStyle(prominence == .increased ? Color.primary : tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.15), in: Circle())
+            .accessibilityHidden(true)
     }
 
     private var tint: Color {
         if item.archived { return .secondary }
-        let colors: [Color] = [.indigo, .purple, .teal, .blue, .pink]
+        let colors: [Color] = [TraceTheme.accent, TraceTheme.ocean, TraceTheme.warning, TraceTheme.muted]
         return colors[Int(item.id.uuid.0) % colors.count]
     }
 }

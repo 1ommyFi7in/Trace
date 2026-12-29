@@ -12,12 +12,15 @@ final class InboxModel {
     private(set) var editError: String?
     private(set) var conflictingVersion: TraceEntry?
     private(set) var busy = false
+    private(set) var batchBusy = false
+    private(set) var batchNotice: String?
     private(set) var savingEdit = false
     private var savedRevision: Int64?
     private var savedEntry: UUID?
     private var generation = 0
     var onMutation: (@MainActor () -> Void)?
     var selection: UUID?
+    var group: InboxGroup?
     var status = InboxStatus.open
     var privateScope = false
     var editor = CaptureDraft()
@@ -53,6 +56,8 @@ final class InboxModel {
         editError = nil
         conflictingVersion = nil
         busy = false
+        batchBusy = false
+        batchNotice = nil
     }
 
     func changeFilter() async {
@@ -105,6 +110,45 @@ final class InboxModel {
         await mutate(selected) { try await self.client.markEntry(selected, completed: selected.doneAt == nil) }
     }
 
+    func completeBatch(_ requested: [TraceEntry]) async {
+        guard !busy, !resources.busy, !hasChanges, conflictingVersion == nil,
+              status == .open, !privateScope, !requested.isEmpty,
+              Set(requested.map(\.id)).count == requested.count,
+              requested.allSatisfy({ $0.kind == "inbox" && !$0.isPrivate && $0.doneAt == nil && items.contains($0) })
+        else { return }
+        let current = generation
+        batchBusy = true
+        busy = true
+        batchNotice = nil
+        var completed = 0
+        var problem: String?
+        for entry in requested {
+            guard current == generation else { return }
+            do {
+                let updated = try await client.markEntry(entry, completed: true)
+                guard current == generation else { return }
+                guard updated.id == entry.id, updated.doneAt != nil, updated.revision > entry.revision,
+                      !updated.isPrivate else { throw CoreClientError.protocolViolation }
+                completed += 1
+                items.removeAll { $0.id == entry.id }
+                if selection == entry.id {
+                    selection = nil
+                    choose(nil)
+                }
+            } catch {
+                problem = message(for: error)
+                break
+            }
+        }
+        guard current == generation else { return }
+        busy = false
+        await refresh()
+        guard current == generation else { return }
+        batchBusy = false
+        batchNotice = "Завершено: \(completed) из \(requested.count)." + (problem.map { " " + $0 } ?? "")
+        if completed > 0 { onMutation?() }
+    }
+
     func reloadSelected() async {
         guard !busy, let id = selection else { return }
         let current = generation
@@ -130,7 +174,13 @@ final class InboxModel {
             if let links {
                 var merged = EntryLinksDraft(latest)
                 let baseline = EntryLinksDraft(previous)
-                if links.kind != baseline.kind { merged.kind = links.kind }
+                if links.kind != baseline.kind { merged.changeKind(links.kind) }
+                if merged.supportsDuration, links.durationMinutes != baseline.durationMinutes {
+                    merged.durationMinutes = links.durationMinutes
+                }
+                if merged.kind == "meeting", links.meetingType != baseline.meetingType {
+                    merged.meetingType = links.meetingType
+                }
                 if links.ownerID != baseline.ownerID { merged.ownerID = links.ownerID }
                 if links.projectID != baseline.projectID { merged.projectID = links.projectID }
                 if links.parentID != baseline.parentID { merged.parentID = links.parentID }
@@ -154,7 +204,7 @@ final class InboxModel {
         defer { if current == generation { busy = false } }
 
         do {
-            let page = try await client.inboxPage(status: status, isPrivate: privateScope,
+            let page = try await client.inboxPage(status: status, isPrivate: privateScope, group: group,
                                                   cursor: append ? nextCursor : nil)
             guard current == generation else { return }
             if append {

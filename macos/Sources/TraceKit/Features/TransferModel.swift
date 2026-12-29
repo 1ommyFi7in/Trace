@@ -19,6 +19,15 @@ struct AutomaticBackupStatus: Decodable, Sendable {
 
 @MainActor @Observable
 final class TransferModel {
+    private struct TaskExportParams: Encodable, Sendable {
+        let path: String
+    }
+
+    private struct TaskExport: Decodable, Sendable {
+        let path: String
+        let count: Int
+    }
+
     struct Preview {
         let url: URL
         let inspection: BackupInspection
@@ -29,6 +38,7 @@ final class TransferModel {
     private var operation: UUID?
     private(set) var stage: String?
     private(set) var cancelling = false
+    private(set) var csvFeedback = false
     private(set) var failure: String?
     private(set) var problemCode: String?
     private(set) var notice: String?
@@ -65,6 +75,17 @@ final class TransferModel {
         notice = "Копия сохранена."
     }
 
+    func exportTasks(to url: URL) async {
+        guard !busy else { return }
+        let result: TaskExport? = await run("tasks.exportCSV", params: TaskExportParams(path: url.path))
+        guard let result else { return }
+        guard result.path == url.path, result.count >= 0 else {
+            failure = "Не удалось подтвердить экспорт CSV. Проверьте выбранный файл."
+            return
+        }
+        notice = "CSV сохранён. Задач: \(result.count)."
+    }
+
     func restore() async -> Bool {
         guard let preview else { return false }
         let parameters = RestoreParams(path: preview.url.path, fingerprint: preview.inspection.fingerprint)
@@ -90,7 +111,7 @@ final class TransferModel {
     }
 
     func cancel() async {
-        guard let id = operation, !cancelling else { return }
+        guard let id = operation, !cancelling, !csvFeedback else { return }
         cancelling = true
         while operation == id {
             if await client.cancelMaintenance() { return }
@@ -108,6 +129,7 @@ final class TransferModel {
         guard operation == nil else { return nil }
         let id = UUID()
         operation = id
+        csvFeedback = method == "tasks.exportCSV"
         stage = nil
         cancelling = false
         failure = nil

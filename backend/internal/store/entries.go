@@ -26,27 +26,30 @@ var (
 const MaxEntryResultBytes = (1 << 20) - 8192
 
 type EntryFields struct {
-	Kind         string     `json:"kind"`
-	Body         string     `json:"body"`
-	ProjectID    *string    `json:"projectId"`
-	OwnerID      *string    `json:"ownerId"`
-	Participants []string   `json:"participants"`
-	DueAt        *time.Time `json:"dueAt"`
-	FollowUpAt   *time.Time `json:"followUpAt"`
-	Private      bool       `json:"private"`
-	ParentID     *string    `json:"parentId,omitempty"`
-	GoalResult   *string    `json:"-"`
+	Kind            string     `json:"kind"`
+	Body            string     `json:"body"`
+	ProjectID       *string    `json:"projectId"`
+	OwnerID         *string    `json:"ownerId"`
+	Participants    []string   `json:"participants"`
+	DueAt           *time.Time `json:"dueAt"`
+	FollowUpAt      *time.Time `json:"followUpAt"`
+	Private         bool       `json:"private"`
+	ParentID        *string    `json:"parentId,omitempty"`
+	GoalResult      *string    `json:"-"`
+	DurationMinutes *int       `json:"durationMinutes,omitempty"`
+	MeetingType     *string    `json:"meetingType,omitempty"`
 }
 
 type Entry struct {
 	EntryFields
-	ID         string     `json:"id"`
-	ParentID   *string    `json:"parentId"`
-	DoneAt     *time.Time `json:"doneAt"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	UpdatedAt  time.Time  `json:"updatedAt"`
-	Revision   int64      `json:"revision"`
-	GoalResult *string    `json:"goalResult,omitempty"`
+	ID              string     `json:"id"`
+	ParentID        *string    `json:"parentId"`
+	DoneAt          *time.Time `json:"doneAt"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+	Revision        int64      `json:"revision"`
+	GoalResult      *string    `json:"goalResult,omitempty"`
+	AttachmentCount int        `json:"attachmentCount,omitempty"`
 }
 
 type EntryVersion struct {
@@ -60,12 +63,14 @@ type EntryCursor struct {
 }
 
 type EntryFilter struct {
-	Kind      *string
-	Completed *bool
-	Private   bool
-	ProjectID *string
-	PersonID  *string
-	OwnerID   *string
+	InboxGroup   string
+	MeetingItems string
+	Kind         *string
+	Completed    *bool
+	Private      bool
+	ProjectID    *string
+	PersonID     *string
+	OwnerID      *string
 }
 
 const entryColumns = `
@@ -77,7 +82,8 @@ const entryColumns = `
 	ARRAY(SELECT p.person_id::text FROM public.participants p WHERE p.entry_id=e.id ORDER BY p.person_id),
 	CASE WHEN %[1]s AND e.private AND e.kind='goal' THEN (
 		SELECT p.value #>> '{}' FROM public.preferences p WHERE p.key='system.entries.goalResult.' || e.id::text
-	) END`
+	) END, e.duration_minutes, e.meeting_type,
+    (SELECT count(*) FROM public.attachments a WHERE a.entry_id=e.id)`
 
 type rowScanner interface {
 	Scan(...any) error
@@ -86,7 +92,7 @@ type rowScanner interface {
 func scanEntry(row rowScanner) (Entry, error) {
 	var e Entry
 	if err := row.Scan(&e.ID, &e.Kind, &e.Body, &e.ProjectID, &e.OwnerID, &e.ParentID, &e.EntryFields.ParentID, &e.Private,
-		&e.DueAt, &e.FollowUpAt, &e.DoneAt, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &e.Participants, &e.GoalResult); err != nil {
+		&e.DueAt, &e.FollowUpAt, &e.DoneAt, &e.CreatedAt, &e.UpdatedAt, &e.Revision, &e.Participants, &e.GoalResult, &e.DurationMinutes, &e.MeetingType, &e.AttachmentCount); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Entry{}, ErrEntryNotFound
 		}
@@ -131,6 +137,16 @@ func ListEntries(ctx context.Context, pool *pgxpool.Pool, filter EntryFilter, af
 		  AND e.private=$3
 		  AND ($7::uuid IS NULL OR e.project_id=$7)
 		  AND ($9::uuid IS NULL OR e.owner_id=$9)
+          AND ($11::text = '' OR (e.kind='inbox' AND (
+                ($11='attachments' AND EXISTS (SELECT 1 FROM public.attachments a WHERE a.entry_id=e.id))
+                OR ($11='unassigned' AND e.owner_id IS NULL AND e.project_id IS NULL AND e.parent_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM public.participants p WHERE p.entry_id=e.id))
+          )))
+          AND ($10::text = '' OR (
+             (($10='agreements' AND e.kind IN ('action','waiting')) OR ($10='decisions' AND e.kind='decision'))
+             AND EXISTS (SELECT 1 FROM public.entries m WHERE m.id=e.parent_id AND m.kind='meeting' AND NOT m.private)
+             AND NOT e.private
+          ))
 		  AND ($8::uuid IS NULL OR e.owner_id=$8 OR EXISTS (
 			  SELECT 1 FROM public.participants ep WHERE ep.entry_id=e.id AND ep.person_id=$8
 		  ) OR EXISTS (
@@ -139,7 +155,7 @@ func ListEntries(ctx context.Context, pool *pgxpool.Pool, filter EntryFilter, af
 		  ))
 		  AND ($4::timestamptz IS NULL OR (e.created_at,e.id)<($4,$5::uuid))
 		ORDER BY e.created_at DESC,e.id DESC
-		LIMIT $6`, filter.Kind, filter.Completed, filter.Private, cursorTime, cursorID, limit, filter.ProjectID, filter.PersonID, filter.OwnerID)
+		LIMIT $6`, filter.Kind, filter.Completed, filter.Private, cursorTime, cursorID, limit, filter.ProjectID, filter.PersonID, filter.OwnerID, filter.MeetingItems, filter.InboxGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -178,10 +194,10 @@ func createEntryTx(ctx context.Context, tx pgx.Tx, id string, fields EntryFields
 	fingerprint := entryFingerprint(fields)
 	result := EntryVersion{ID: id}
 	err := tx.QueryRow(ctx, `INSERT INTO public.entries
-		(id,kind,body,project_id,owner_id,private,due_at,follow_up_at,parent_id)
-		VALUES ($1::uuid,$2,$3,$4::uuid,$5::uuid,$6,$7,$8,$9::uuid)
+		(id,kind,body,project_id,owner_id,private,due_at,follow_up_at,parent_id,duration_minutes,meeting_type)
+		VALUES ($1::uuid,$2,$3,$4::uuid,$5::uuid,$6,$7,$8,$9::uuid,$10,$11)
 		ON CONFLICT (id) DO NOTHING RETURNING revision`,
-		id, fields.Kind, fields.Body, fields.ProjectID, fields.OwnerID, fields.Private, fields.DueAt, fields.FollowUpAt, fields.ParentID).
+		id, fields.Kind, fields.Body, fields.ProjectID, fields.OwnerID, fields.Private, fields.DueAt, fields.FollowUpAt, fields.ParentID, fields.DurationMinutes, fields.MeetingType).
 		Scan(&result.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !retry {
@@ -306,12 +322,12 @@ func UpdateEntry(ctx context.Context, pool *pgxpool.Pool, id string, expected in
 	}
 	var revision int64
 	err = tx.QueryRow(ctx, `UPDATE public.entries SET kind=$3, body=$4, project_id=$5::uuid, owner_id=$6::uuid,
-		private=$7,due_at=$8,follow_up_at=$9,parent_id=$11::uuid,
+		private=$7,due_at=$8,follow_up_at=$9,parent_id=$11::uuid,duration_minutes=$12,meeting_type=$13,
 		done_at=CASE WHEN $10::boolean IS NULL THEN done_at WHEN $10 THEN clock_timestamp() ELSE NULL END,
 		revision=revision+1,updated_at=clock_timestamp()
 		WHERE id=$1::uuid AND revision=$2 RETURNING revision`,
 		id, expected, fields.Kind, fields.Body, fields.ProjectID, fields.OwnerID, fields.Private,
-		fields.DueAt, fields.FollowUpAt, done, fields.ParentID).Scan(&revision)
+		fields.DueAt, fields.FollowUpAt, done, fields.ParentID, fields.DurationMinutes, fields.MeetingType).Scan(&revision)
 	if err != nil {
 		return Entry{}, entryWriteError(err)
 	}

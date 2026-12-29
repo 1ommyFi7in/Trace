@@ -6,7 +6,7 @@ struct SharedSearchSnippet {
     let after: String
 
     init(_ value: String, query: String) {
-        guard !query.isEmpty, let range = value.range(of: query, options: [.caseInsensitive, .literal]) else {
+        guard let range = SharedSearchFilter.highlight(in: value, query: query) else {
             let line = Self.singleLine(value[...])
             before = Self.prefix(line, limit: 105)
             match = ""

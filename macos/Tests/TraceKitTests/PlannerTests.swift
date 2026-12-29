@@ -7,11 +7,11 @@ final class PlannerTests: XCTestCase {
     private let project = UUID()
 
     private func entry(kind: String = "action", due: String? = nil, owner: UUID? = nil, project: UUID? = nil,
-                       done: String? = nil, isPrivate: Bool = false) -> TraceEntry {
+                       done: String? = nil, isPrivate: Bool = false, minutes: Int? = nil) -> TraceEntry {
         TraceEntry(id: UUID(), kind: kind, body: "Проверить макет", projectId: project, ownerId: owner,
                    parentId: nil, participants: [], dueAt: due, followUpAt: "2027-03-18T15:00:00Z", doneAt: done,
                    createdAt: "2027-03-01T09:00:00Z", updatedAt: "2027-03-01T09:00:00Z", revision: 4,
-                   isPrivate: isPrivate, goalResult: nil)
+                   isPrivate: isPrivate, goalResult: nil, durationMinutes: minutes)
     }
 
     func testWeekUsesLocalDaysAndInstantForOverdueAcrossSpringClockChange() throws {
@@ -143,9 +143,42 @@ final class PlannerTests: XCTestCase {
         XCTAssertFalse(PlannerFilters(query: "протокол").matches(filtered.undated[0], in: snapshot))
     }
 
+    func testWorkloadSumsOnlyEstimatesForSelectedOwnerDayAndQueue() throws {
+        let monday = "2027-03-08T10:00:00Z"
+        let tuesday = "2027-03-09T10:00:00Z"
+        let now = try XCTUnwrap(focusDate(monday))
+        let entries = [
+            entry(due: monday, owner: owner, minutes: 45),
+            entry(kind: "waiting", due: monday, owner: owner, minutes: 90),
+            entry(due: monday, owner: owner),
+            entry(due: monday, minutes: 60),
+            entry(due: tuesday, owner: owner, minutes: 360),
+            entry(owner: owner, minutes: 10080),
+        ]
+        let snapshot = try PlannerSnapshot(entries: entries, people: [], projects: [])
+        let zone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let week = PlannerWeek(snapshot: snapshot, filters: .init(), anchor: now, now: now, zone: zone)
+        let groups = week.workload(in: .week, snapshot: snapshot)
+        let group = try XCTUnwrap(groups.first)
+        XCTAssertEqual(group.id, owner)
+        XCTAssertEqual(group.estimate.minutes, 495)
+        XCTAssertEqual(group.estimate.unestimated, 1)
+        XCTAssertEqual(PlannerEstimate(week.tasks(for: group, on: 0)).label, "2 ч 15 мин, Без оценки · 1")
+        XCTAssertEqual(PlannerEstimate(week.tasks(for: group, on: 1)).label, "6 ч")
+        XCTAssertEqual(PlannerEstimate(week.tasks(for: group, on: 2)).label, "—")
+        XCTAssertEqual(groups.last?.estimate.duration, "1 ч")
+        XCTAssertEqual(week.workload(in: .undated, snapshot: snapshot).first?.estimate.duration, "168 ч")
+        let waiting = PlannerWeek(snapshot: snapshot, filters: .init(kind: .waiting),
+                                  anchor: now, now: now, zone: zone)
+        XCTAssertEqual(waiting.workload(in: .week, snapshot: snapshot).first?.estimate.duration, "1 ч 30 мин")
+        let unknown = try PlannerTask(entry(owner: owner))
+        XCTAssertEqual(PlannerEstimate([unknown]).label, "Без оценки · 1")
+        XCTAssertEqual(PlannerEstimate([try PlannerTask(entry(minutes: 1))]).duration, "1 мин")
+    }
+
     func testRejectsInvalidRowsBeforePublishingAnyCounts() {
         for invalid in [entry(isPrivate: true), entry(done: "2027-03-01T09:00:00Z"),
-                        entry(kind: "meeting"), entry(due: "invalid")] {
+                        entry(kind: "meeting"), entry(due: "invalid"), entry(minutes: 0), entry(minutes: 10081)] {
             XCTAssertThrowsError(try PlannerSnapshot(entries: [entry(), invalid], people: [], projects: []))
         }
     }
@@ -195,8 +228,8 @@ final class PlannerTests: XCTestCase {
                     checks=$((${checks:-0} + 1))
                     case "$checks" in
                         1|3) data='{"profile":"dev","connected":false,"error":{"code":"DB_UNAVAILABLE","message":"Сбой","retryable":true}}' ;;
-                        2|4) data='{"profile":"dev","connected":true,"schema":1,"workspace":"'"$a"'","database":"one"}' ;;
-                        5) data='{"profile":"dev","connected":true,"schema":1,"workspace":"'"$a"'","database":"two"}' ;;
+                        2|4) data='{"profile":"dev","connected":true,"schema":3,"workspace":"'"$a"'","database":"one"}' ;;
+                        5) data='{"profile":"dev","connected":true,"schema":3,"workspace":"'"$a"'","database":"two"}' ;;
                         *) exit 24 ;;
                     esac ;;
                 entries.list)

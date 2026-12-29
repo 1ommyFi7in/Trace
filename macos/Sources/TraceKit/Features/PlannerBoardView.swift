@@ -11,11 +11,15 @@ struct PlannerBoardView: View {
     @Environment(\.timeZone) private var zone
     @Environment(\.colorSchemeContrast) private var contrast
 
+    private var horizontal: Bool { !wide || lane != nil }
+
     var body: some View {
         VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            HStack(spacing: TraceSpacing.inline) {
-                ForEach(PlannerLane.allCases) { group in
-                    count(group)
+            if horizontal || board.total == 0 {
+                HStack(spacing: TraceSpacing.inline) {
+                    ForEach(PlannerLane.allCases) { group in
+                        count(group)
+                    }
                 }
             }
             if board.total == 0 {
@@ -25,7 +29,7 @@ struct PlannerBoardView: View {
             } else if let lane {
                 column(lane)
             } else if wide {
-                HStack(alignment: .top, spacing: TraceSpacing.inline) {
+                HStack(alignment: .top, spacing: TraceSpacing.related) {
                     ForEach(PlannerLane.allCases) { column($0) }
                 }
             } else {
@@ -40,16 +44,19 @@ struct PlannerBoardView: View {
         let selected = group == lane
         let count = board[group].count
         return Button { lane = selected ? nil : group } label: {
-            VStack(spacing: 4) {
-                Text(group.title).font(.callout.weight(.medium))
-                Text("\(count)").font(.title3.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(count == 0 ? Color.secondary : accent(group))
+            let layout = horizontal ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                Text(group.title).font(horizontal ? .callout.weight(.medium) : .headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                Text("\(count)").font(.callout.weight(.semibold).monospacedDigit())
                     .smokeRenderedLabel("planner-board-count:\(group.rawValue):\(count)")
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, TraceSpacing.inline)
+            .foregroundStyle(accent(group))
+            .frame(maxWidth: .infinity, alignment: horizontal ? .center : .leading)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
-            .traceSelection(selected: selected, hovered: !selected)
+            .traceSelection(selected: selected, hovered: horizontal && !selected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -59,16 +66,18 @@ struct PlannerBoardView: View {
     private func accent(_ group: PlannerLane) -> Color {
         if contrast == .increased { return .primary }
         switch group {
-        case .overdue: return .red
+        case .overdue: return TraceTheme.danger
         case .today: return TraceTheme.accent
         case .later: return TraceTheme.ocean
-        case .undated: return .secondary
+        case .undated: return TraceTheme.muted
         }
     }
 
     private func column(_ group: PlannerLane) -> some View {
         LazyVStack(alignment: .leading, spacing: TraceSpacing.inline) {
-            if !wide || lane != nil {
+            if !horizontal {
+                count(group)
+            } else {
                 Text(group.title)
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
@@ -85,6 +94,8 @@ struct PlannerBoardView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(TraceSpacing.related)
+        .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: TraceRadius.panel))
         .smokeRenderedLabel("planner-board-column:" + group.rawValue)
     }
 
@@ -96,49 +107,104 @@ struct PlannerBoardView: View {
         return date.formatted(calendar.component(.year, from: date) == board.year ? style : style.year(.twoDigits))
     }
 
-    private func card(_ task: PlannerTask, group: PlannerLane) -> some View {
+    @ViewBuilder private func card(_ task: PlannerTask, group: PlannerLane) -> some View {
+        if horizontal {
+            HStack(spacing: TraceSpacing.related) {
+                details(task)
+                VStack(alignment: .trailing, spacing: 5) {
+                    dueLabel(task, group: group)
+                    actions(task)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(TraceSpacing.inline)
+            .background(cardBackground(group), in: RoundedRectangle(cornerRadius: TraceRadius.row))
+        } else {
+            VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+                details(task)
+                HStack(spacing: 4) {
+                    dueLabel(task, group: group)
+                    Spacer(minLength: 0)
+                    actions(task).controlSize(.small)
+                }
+            }
+            .padding(TraceSpacing.related)
+            .background(cardBackground(group), in: RoundedRectangle(cornerRadius: TraceRadius.row))
+        }
+    }
+
+    private func cardBackground(_ group: PlannerLane) -> some ShapeStyle {
+        group == .undated ? TraceTheme.paper : accent(group).opacity(0.13)
+    }
+
+    private func details(_ task: PlannerTask) -> some View {
         let title = TraceMarkdown.summary(task.entry.body)
         let action = task.entry.kind == "action"
-        return VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-            Button { openEntry(EntryDestination(task.entry)) } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label(action ? "Действие" : "Ожидание", systemImage: action ? "checkmark.circle" : "clock")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(title).font(.body.weight(.medium)).lineLimit(3)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label(snapshot.owner(task.entry.ownerId), systemImage: "person")
-                        Label(snapshot.project(task.entry.projectId), systemImage: "folder")
+        let kind = action ? "Действие" : "Ожидание"
+        let symbol = action ? "checkmark.circle" : "clock"
+        let owner = snapshot.owner(task.entry.ownerId)
+        let project = snapshot.project(task.entry.projectId)
+        let description = [String(title.characters), kind, owner, project].joined(separator: ", ")
+        return Button { openEntry(EntryDestination(task.entry)) } label: {
+            VStack(alignment: .leading, spacing: horizontal ? 3 : 5) {
+                Text(title).font(.body.weight(.medium)).lineLimit(horizontal ? 1 : 3)
+                VStack(alignment: .leading, spacing: 3) {
+                    if horizontal {
+                        HStack(spacing: 6) {
+                            Label(kind, systemImage: symbol).fixedSize()
+                            Text("·").accessibilityHidden(true)
+                            Text(owner)
+                        }
+                    } else {
+                        Label(kind, systemImage: symbol)
+                        Label(owner, systemImage: "person")
                     }
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Label(project, systemImage: "folder")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .font(.callout)
+                .foregroundStyle(Color.primary.opacity(contrast == .increased ? 1 : 0.8))
+                .lineLimit(1)
             }
-            .buttonStyle(.plain)
-            .help("Открыть поручение")
-            .smokeRenderedLabel("planner-card-open:" + task.id.uuidString)
-            Divider()
-            HStack(spacing: TraceSpacing.inline) {
-                if let due = task.due {
-                    Text(deadline(due))
-                        .foregroundStyle(accent(group))
-                        .lineLimit(2)
-                } else {
-                    Text("Без срока").foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button(task.due == nil ? "Назначить срок" : "Изменить срок", systemImage: "calendar.badge.clock") {
-                    propose(task, true)
-                }
-                .help(task.due == nil ? "Назначить срок" : "Изменить срок")
-                .smokeRenderedLabel("planner-card-move:" + task.id.uuidString)
-                Button("Завершить", systemImage: "checkmark") { propose(task, false) }
-                    .help("Завершить поручение")
-                    .smokeRenderedLabel("planner-card-complete:" + task.id.uuidString)
-            }
-            .labelStyle(.iconOnly)
-            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .tracePanel(padding: TraceSpacing.related)
+        .buttonStyle(.plain)
+        .help(description)
+        .accessibilityLabel("Открыть поручение. " + description)
+        .smokeRenderedLabel("planner-card-open:" + task.id.uuidString)
+    }
+
+    @ViewBuilder private func dueLabel(_ task: PlannerTask, group: PlannerLane) -> some View {
+        if let due = task.due {
+            let date = deadline(due)
+            HStack(spacing: 4) {
+                if group == .overdue { Image(systemName: "exclamationmark.circle.fill") }
+                Text(date).lineLimit(2)
+            }
+            .font(.callout)
+            .foregroundStyle(accent(group))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel((group == .overdue ? "Просрочено. Срок " : "Срок ") + date)
+        } else {
+            Text("Без срока").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func actions(_ task: PlannerTask) -> some View {
+        let title = String(TraceMarkdown.summary(task.entry.body).characters)
+        let move = task.due == nil ? "Назначить срок" : "Изменить срок"
+        return HStack(spacing: 6) {
+            Button(move, systemImage: "calendar.badge.clock") { propose(task, true) }
+                .help(move)
+                .accessibilityLabel(move + " для «" + title + "»")
+                .smokeRenderedLabel("planner-card-move:" + task.id.uuidString)
+            Button("Завершить", systemImage: "checkmark") { propose(task, false) }
+                .help("Завершить поручение")
+                .accessibilityLabel("Завершить «\(title)»")
+                .smokeRenderedLabel("planner-card-complete:" + task.id.uuidString)
+        }
+        .labelStyle(.iconOnly)
+        .font(.callout)
+        .fixedSize()
     }
 }

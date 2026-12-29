@@ -22,7 +22,7 @@ def person(n, name, **extra):
 
 class MeetingImport(unittest.TestCase):
     project = dict(id=uid(1), title="Атлас", jiraKey="ATL")
-    health = dict(workspace=uid(2), schema=1, database="synthetic")
+    health = dict(workspace=uid(2), schema=3, database="synthetic")
     people = [person(3, "Алёна Соколова"), person(4, "Иван Орлов"), person(5, "Максим Волков")]
 
     def plan(self, source, *, people=None, aliases=(), private=False, create=False, attendees=(),

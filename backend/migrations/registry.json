@@ -3,5 +3,15 @@
     "version": 1,
     "file": "001_init.sql",
     "sha256": "04c2d2da2a150c216270cde92e153ac2284b942213ae5114b31b0f6b819f8c97"
+  },
+  {
+    "version": 2,
+    "file": "002_search.sql",
+    "sha256": "857142d25506f2dcb59252162836c8e4bfe3bd2e75eb04b2b381b8a5ec97fcd6"
+  },
+  {
+    "version": 3,
+    "file": "003_work_details.sql",
+    "sha256": "5e43bad1d002158f72b39bc95b225054f754f9e5c8c24a297ca3cafe8942988c"
   }
 ]

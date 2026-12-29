@@ -35,7 +35,12 @@ struct MeetingCalendarExport {
                 "BEGIN:VEVENT",
                 "UID:\(meeting.id.uuidString.lowercased())@trace.local",
                 "DTSTAMP:\(stamp)",
-                "DTSTART:\(format.string(from: date))",
+                "DTSTART:\(format.string(from: date))"
+            ])
+            if let end = MeetingTiming.end(start: date, minutes: meeting.durationMinutes) {
+                lines.append("DTEND:" + format.string(from: end))
+            }
+            lines.append(contentsOf: [
                 "SUMMARY:" + Self.escape(title.isEmpty ? "Встреча" : title),
                 "END:VEVENT"
             ])

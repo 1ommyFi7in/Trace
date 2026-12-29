@@ -13,6 +13,7 @@ type Person struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Role       string     `json:"role"`
+	Team       string     `json:"team,omitempty"`
 	ArchivedAt *time.Time `json:"archivedAt"`
 }
 
@@ -33,12 +34,12 @@ type DirectoryFilter struct {
 	ProjectID       *string
 }
 
-const personColumns = "p.id::text,p.name,p.role,p.archived_at"
+const personColumns = "p.id::text,p.name,p.role,p.team,p.archived_at"
 const projectColumns = "p.id::text,p.title,p.lead_id::text,p.jira_key,p.state,to_char(p.target_date,'YYYY-MM-DD'),p.archived_at"
 
 func scanPerson(row rowScanner) (Person, error) {
 	var item Person
-	err := row.Scan(&item.ID, &item.Name, &item.Role, &item.ArchivedAt)
+	err := row.Scan(&item.ID, &item.Name, &item.Role, &item.Team, &item.ArchivedAt)
 	normalizeTimestamp(item.ArchivedAt)
 	return item, directoryError(err)
 }
@@ -96,14 +97,14 @@ func GetPerson(ctx context.Context, pool *pgxpool.Pool, id string) (Person, erro
 }
 
 func CreatePerson(ctx context.Context, pool *pgxpool.Pool, item Person) (Person, error) {
-	return scanPerson(pool.QueryRow(ctx, `INSERT INTO public.people AS p (id,name,role)
-		VALUES ($1::uuid,$2,$3) RETURNING `+personColumns, item.ID, item.Name, item.Role))
+	return scanPerson(pool.QueryRow(ctx, `INSERT INTO public.people AS p (id,name,role,team)
+		VALUES ($1::uuid,$2,$3,$4) RETURNING `+personColumns, item.ID, item.Name, item.Role, item.Team))
 }
 
-func UpdatePerson(ctx context.Context, pool *pgxpool.Pool, id string, name, role *string) (Person, error) {
+func UpdatePerson(ctx context.Context, pool *pgxpool.Pool, id string, name, role, team *string) (Person, error) {
 	return scanPerson(pool.QueryRow(ctx, `UPDATE public.people p SET
-		name=COALESCE($2,p.name),role=COALESCE($3,p.role)
-		WHERE p.id=$1::uuid RETURNING `+personColumns, id, name, role))
+		name=COALESCE($2,p.name),role=COALESCE($3,p.role),team=COALESCE($4,p.team)
+		WHERE p.id=$1::uuid RETURNING `+personColumns, id, name, role, team))
 }
 
 func ArchivePerson(ctx context.Context, pool *pgxpool.Pool, id string) (Person, error) {

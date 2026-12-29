@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"time"
@@ -16,15 +17,16 @@ import (
 )
 
 type Service struct {
-	profile       config.Profile
-	build         string
-	lock          *os.File
-	pool          *pgxpool.Pool
-	now           func() (time.Time, error)
-	focusCursors  map[string]focusCursor
-	searchCursors map[string]searchCursor
-	registry      []migrations.Migration
-	registryErr   error
+	profile         config.Profile
+	build           string
+	lock            *os.File
+	pool            *pgxpool.Pool
+	now             func() (time.Time, error)
+	cursorWorkspace string
+	focusCursors    cursorCache[focusScope, store.FocusQuery]
+	searchCursors   cursorCache[[sha256.Size]byte, store.SearchKey]
+	registry        []migrations.Migration
+	registryErr     error
 	developerState
 }
 
@@ -33,7 +35,7 @@ func New(profile config.Profile, build string) *Service {
 	if now == nil {
 		now = func() (time.Time, error) { return time.Now(), nil }
 	}
-	registry, err := migrations.Load(profile.TestSchemaV2)
+	registry, err := migrations.Load(profile.TestSchemaV4)
 	return &Service{profile: profile, build: build, now: now, registry: registry, registryErr: err}
 }
 
@@ -50,7 +52,6 @@ func (s *Service) AcquireLock() error {
 
 func (s *Service) Close() {
 	s.closePool()
-	s.focusCursors = nil
 	if s.lock != nil {
 		s.lock.Close()
 		s.lock = nil
@@ -58,7 +59,7 @@ func (s *Service) Close() {
 }
 
 func (s *Service) closePool() {
-	s.searchCursors = nil
+	s.resetCursors("")
 	if s.pool != nil {
 		s.pool.Close()
 		s.pool = nil
@@ -71,10 +72,22 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 		return s.meetings(ctx, request)
 	case "quarter.list", "quarter.preview", "quarter.export":
 		return s.quarter(ctx, request)
+	case "tasks.exportCSV":
+		return s.exportTaskCSV(ctx, request.Params)
 	case "focus.list":
 		return s.focus(ctx, request.Params)
 	case "focus.explain":
 		return s.explainFocus(ctx, request.Params)
+	case "overview.context":
+		ids, valid := participantIDs(request.Params["entryIds"])
+		if !valid || len(request.Params) != 1 || len(ids) > 200 {
+			return nil, recordsProblem(store.ErrEntryInvalid), false
+		}
+		if _, err := s.inspect(ctx); err != nil {
+			return nil, recordsProblem(err), false
+		}
+		result, err := store.OverviewContext(ctx, s.pool, ids)
+		return result, recordsProblem(err), false
 	case "search.shared":
 		result, err := s.sharedSearch(ctx, request.Params)
 		return result, recordsProblem(err), false
@@ -118,10 +131,15 @@ type healthResult struct {
 	History   []string   `json:"history"`
 }
 
+var errLegacySchema = errors.New("active database needs migration")
+
 func (s *Service) health(ctx context.Context) healthResult {
 	result := healthResult{Profile: s.profile.Name}
 	metadata, err := s.inspect(ctx)
 	var state config.State
+	if err == nil && metadata.Schema >= 2 {
+		err = store.VerifySearchCatalog(ctx, s.pool)
+	}
 	if err == nil {
 		state, err = s.profile.State()
 	}
@@ -136,6 +154,8 @@ func (s *Service) health(ctx context.Context) healthResult {
 			problem.Message = "Отсутствует или повреждён active.json"
 		case errors.Is(err, config.ErrPassword):
 			problem.Message = "Локальный пароль отсутствует или недействителен"
+		case errors.Is(err, errLegacySchema):
+			problem = rpc.Error{Code: "DB_UPGRADE_REQUIRED", Message: "Для этой базы доступно обновление. Перед обновлением Trace сохранит резервную копию."}
 		case errors.Is(err, store.ErrSchema):
 			problem = rpc.Error{Code: "INCOMPATIBLE_SCHEMA", Message: "Несовместимая схема базы"}
 		}
@@ -150,6 +170,18 @@ func (s *Service) health(ctx context.Context) healthResult {
 }
 
 func (s *Service) inspect(ctx context.Context) (store.Metadata, error) {
+	metadata, err := s.inspectActive(ctx)
+	if err == nil && int(metadata.Schema) < len(s.registry) {
+		if err := store.VerifyTables(ctx, s.pool, metadata.Schema); err != nil {
+			return store.Metadata{}, err
+		}
+		return store.Metadata{}, errors.Join(store.ErrSchema, errLegacySchema)
+	}
+	return metadata, err
+}
+
+// Older schemas are valid export sources, but require migration before use.
+func (s *Service) inspectActive(ctx context.Context) (store.Metadata, error) {
 	if s.registryErr != nil {
 		return store.Metadata{}, store.ErrSchema
 	}
@@ -178,5 +210,6 @@ func (s *Service) inspect(ctx context.Context) (store.Metadata, error) {
 	if _, err := store.CheckLedger(ctx, s.pool, int(metadata.Schema), s.registry); err != nil {
 		return store.Metadata{}, err
 	}
+	s.useWorkspace(metadata.Workspace)
 	return metadata, nil
 }

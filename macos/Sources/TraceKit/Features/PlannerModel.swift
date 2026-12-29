@@ -31,6 +31,19 @@ struct PlannerResult {
     var skipped: [Issue] = []
 }
 
+enum PlannerMode: String, CaseIterable, Identifiable {
+    case week, workload, board
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .week: "Неделя"
+        case .workload: "Нагрузка по людям"
+        case .board: "Канбан по срокам"
+        }
+    }
+}
+
 @MainActor @Observable
 final class PlannerModel {
     enum Presentation {
@@ -53,15 +66,22 @@ final class PlannerModel {
     var filters = PlannerFilters() {
         didSet { selection.removeAll() }
     }
-    var workload = false {
-        didSet { selection.removeAll() }
-    }
-    var showBoard = false {
+    private(set) var mode: PlannerMode = .week {
         didSet {
+            guard mode != oldValue else { return }
             selection.removeAll()
             lane = nil
         }
     }
+    var workload: Bool {
+        get { mode == .workload }
+        set { if newValue || workload { mode = newValue ? .workload : .week } }
+    }
+    var showBoard: Bool {
+        get { mode == .board }
+        set { if newValue || showBoard { mode = newValue ? .board : .week } }
+    }
+    var filtersExpanded = false
     var lane: PlannerLane?
     var savedFilters: [PlannerSavedFilter] = []
     var selection = Set<UUID>()
@@ -89,10 +109,15 @@ final class PlannerModel {
         result = nil
         anchor = Date()
         queue = .week
-        workload = false
-        showBoard = false
+        mode = .week
+        lane = nil
+        filtersExpanded = false
         savedFilters = []
         filters = PlannerFilters()
+    }
+
+    func selectMode(_ requested: PlannerMode) {
+        mode = requested == .workload && mode == .workload ? .week : requested
     }
 
     func restore(_ item: PlannerSavedFilter, scope: SharedSearchScope) -> Bool {

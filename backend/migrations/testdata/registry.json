@@ -1,7 +1,7 @@
 [
   {
-    "version": 2,
-    "file": "testdata/002_test.sql",
-    "sha256": "1d97fabb9749105d729a4968752914a103058aefdef680b7cc5b1f33422d7d41"
+    "version": 4,
+    "file": "testdata/004_test.sql",
+    "sha256": "a385715c2e5d64a6879cbd375a67d94898fb37d036746657fbeb2718d504b174"
   }
 ]

@@ -3,6 +3,18 @@ import XCTest
 @testable import TraceKit
 
 final class MeetingCalendarExportTests: XCTestCase {
+    func testExplicitDurationExportsEndInUTC() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let date = try XCTUnwrap(focusDate("2026-03-29T00:45:00Z"))
+        let month = MeetingMonth(containing: date, zone: zone)
+        let event = CalendarMeeting(id: UUID(), title: "Перенос", projectTitle: nil, at: "2026-03-29T00:45:00Z",
+                                    scheduled: true, completed: false, durationMinutes: 30, meetingType: "planning")
+        let export = MeetingCalendarExport(rows: [date: [event]], month: month)
+        let text = String(decoding: export.data(at: date), as: UTF8.self)
+        XCTAssertTrue(text.contains("DTSTART:20260329T004500Z\r\nDTEND:20260329T011500Z\r\n"))
+        XCTAssertFalse(text.contains("DURATION:"))
+    }
+
     private func meeting(_ at: String, title: String = "План", scheduled: Bool = true) -> CalendarMeeting {
         CalendarMeeting(id: UUID(), title: title, projectTitle: "Не экспортировать", at: at,
                         scheduled: scheduled, completed: false)

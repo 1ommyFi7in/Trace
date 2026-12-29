@@ -87,7 +87,7 @@ func MigrateCandidate(ctx context.Context, pool *pgxpool.Pool, current int, regi
 		if _, err := tx.Exec(ctx, step.SQL); err != nil {
 			return errors.Join(ErrSchema, err)
 		}
-		if failTest {
+		if failTest && step.Version == len(registry) {
 			return ErrSchema
 		}
 		tag, err := tx.Exec(ctx, "UPDATE public.trace_meta SET schema_version=$1 WHERE singleton AND schema_version=$2",

@@ -5,12 +5,37 @@ struct TracePerson: Decodable, Sendable, Identifiable, Equatable {
     let name: String
     let role: String
     let archivedAt: String?
+    let team: String
+
+    init(id: UUID, name: String, role: String, archivedAt: String?, team: String = "") {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.archivedAt = archivedAt
+        self.team = team
+    }
+
+    private enum CodingKeys: CodingKey { case id, name, role, archivedAt, team }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        name = try fields.decode(String.self, forKey: .name)
+        role = try fields.decode(String.self, forKey: .role)
+        archivedAt = try fields.decodeIfPresent(String.self, forKey: .archivedAt)
+        team = try fields.decodeIfPresent(String.self, forKey: .team) ?? ""
+    }
+
+    var subtitle: String {
+        [role, team].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     func pickerLabel(in people: [TracePerson]) -> String {
-        var label = role.isEmpty ? name : "\(name) · \(role)"
+        var label = subtitle.isEmpty ? name : "\(name) · \(subtitle)"
         if people.contains(where: {
             $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
                 && $0.role.localizedCaseInsensitiveCompare(role) == .orderedSame
+                && $0.team.localizedCaseInsensitiveCompare(team) == .orderedSame
         }) {
             label += " · " + id.uuidString.suffix(8).lowercased()
         }
@@ -76,6 +101,7 @@ struct DirectoryDraft: Equatable {
     var id: UUID?
     var title = ""
     var role = ""
+    var team = ""
     var lead: UUID?
     var jira = ""
     var state = ProjectState.active
@@ -89,6 +115,7 @@ struct DirectoryDraft: Equatable {
         switch item {
         case .person(let person):
             role = person.role
+            team = person.team
         case .project(let project):
             lead = project.leadId
             jira = project.jiraKey ?? ""
@@ -102,7 +129,7 @@ struct DirectoryDraft: Equatable {
         guard !item.archived, item.title == canonical(title) else { return false }
         switch item {
         case .person(let person):
-            return person.role == canonical(role)
+            return person.role == canonical(role) && person.team == canonical(team)
         case .project(let project):
             return project.leadId == lead && project.state == state.rawValue &&
                 (project.jiraKey ?? "") == canonical(jira) && (project.targetDate ?? "") == canonical(targetDate)
@@ -139,6 +166,7 @@ private struct PersonFields: Encodable, Sendable {
     var id: UUID?
     let name: String
     let role: String
+    let team: String
 }
 
 private struct ProjectFields: Encodable, Sendable {
@@ -188,7 +216,8 @@ extension CoreClient {
     func saveDirectoryItem(_ kind: DirectoryKind, draft: DirectoryDraft, newID: UUID) async throws -> DirectoryItem {
         switch kind {
         case .people:
-            let fields = PersonFields(id: draft.id == nil ? newID : nil, name: draft.title, role: draft.role)
+            let fields = PersonFields(id: draft.id == nil ? newID : nil, name: draft.title, role: draft.role,
+                                      team: draft.team)
             if let id = draft.id {
                 return .person(try await request("people.update", params: DirectoryPatch(id: id, patch: fields)))
             }

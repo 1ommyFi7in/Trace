@@ -12,9 +12,25 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
 
     public static let commonGroups: [[Self]] = [
         [.overview, .inbox, .focus, .planner, .calendar],
-        [.meetings, .people, .projects, .quarter],
+        [.people, .projects, .meetings, .quarter],
         [.transfer, .settings],
     ]
+
+    static let groupTitles = ["Рабочий день", "Контекст", "Пространство"]
+
+    var sidebarTitle: String {
+        switch self {
+        case .calendar: "Календарь"
+        case .meetings: "Встречи"
+        case .quarter: "Итоги"
+        default: title
+        }
+    }
+
+    var groupTitle: String {
+        let index = Self.commonGroups.firstIndex { $0.contains(self) } ?? Self.commonGroups.count - 1
+        return Self.groupTitles[index]
+    }
 
     public var navigationKey: String? {
         switch self {
@@ -35,7 +51,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .people: "Люди"
         case .projects: "Проекты"
         case .meetings: "Повестки встреч"
-        case .quarter: "Итоги квартала"
+        case .quarter: "Итоги и отчёты"
         case .personal: "Личное"
         case .transfer: "Импорт и экспорт"
         case .settings: "Настройки"
@@ -61,18 +77,18 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
 
     public var symbol: String {
         switch self {
-        case .overview: "square.grid.2x2"
+        case .overview: "house"
         case .inbox: "tray"
-        case .focus: "scope"
-        case .planner: "calendar.day.timeline.left"
+        case .focus: "checkmark.circle"
+        case .planner: "rectangle.split.3x1"
         case .calendar: "calendar"
         case .people: "person.2"
         case .projects: "folder"
-        case .meetings: "person.2.wave.2"
-        case .quarter: "calendar.badge.clock"
+        case .meetings: "text.bubble"
+        case .quarter: "doc.text"
         case .personal: "lock"
-        case .transfer: "arrow.up.arrow.down"
-        case .settings: "gearshape"
+        case .transfer: "cylinder"
+        case .settings: "slider.horizontal.3"
         }
     }
 }
@@ -110,6 +126,29 @@ public final class WorkspaceModel {
     var importBusy = false
     var meetingCalendarDate = Date()
 
+    struct EntryOrigin: Equatable {
+        let section: WorkspaceSection
+        let entryID: UUID
+    }
+
+    private var linkedEntryOrigin: EntryOrigin?
+    private(set) var detailReveal = 0
+    var entryOrigin: EntryOrigin? {
+        guard section == .inbox, let origin = linkedEntryOrigin,
+              origin.entryID == inbox.selection, origin.entryID == inbox.selected?.id else { return nil }
+        return origin
+    }
+
+    func entrySelectionChanged() {
+        if linkedEntryOrigin?.entryID != inbox.selection { linkedEntryOrigin = nil }
+    }
+
+    func returnFromEntry(_ origin: EntryOrigin) {
+        guard canNavigateWorkspace, origin == entryOrigin else { return }
+        if origin.section == .people || origin.section == .projects { detailReveal += 1 }
+        section = origin.section
+    }
+
     public func presentDataAction(_ action: WorkspaceDataAction) {
         guard canNavigateWorkspace else { return }
         if isDevelopment && (action == .obsidian || action == .summary) { return }
@@ -117,19 +156,40 @@ public final class WorkspaceModel {
         dataAction = action
     }
 
-    private var selectedSection: WorkspaceSection? = .overview
-    public var section: WorkspaceSection? {
-        get { selectedSection }
-        set {
-            guard !importBusy, !planner.saving, selectedSection != newValue else { return }
-            let oldValue = selectedSection
-            selectedSection = newValue
+    private var navigationHistory = WorkspaceHistory() {
+        didSet {
+            let oldSection = oldValue.current
+            guard oldSection != section else { return }
+            if section != .inbox { linkedEntryOrigin = nil }
             if section != .transfer { dataAction = nil }
             navigationEpoch += 1
-            if oldValue == .overview || oldValue == nil { overview.hide() }
-            if oldValue == .personal && section != .personal { resetPersonal() }
+            if oldSection == .overview || oldSection == nil { overview.hide() }
+            if oldSection == .personal { resetPersonal() }
         }
     }
+
+    public var section: WorkspaceSection? {
+        get { navigationHistory.current }
+        set {
+            guard !importBusy, !planner.saving, !inbox.batchBusy, section != newValue else { return }
+            guard newValue != .personal || personalOpen else { return }
+            navigationHistory.visit(newValue)
+        }
+    }
+
+    public var backSection: WorkspaceSection? { navigationHistory.back }
+    public var forwardSection: WorkspaceSection? { navigationHistory.forward }
+
+    public func goBack() {
+        guard canNavigateWorkspace, backSection != nil else { return }
+        navigationHistory.goBack()
+    }
+
+    public func goForward() {
+        guard canNavigateWorkspace, forwardSection != nil else { return }
+        navigationHistory.goForward()
+    }
+
     public var commandPalettePresented = false {
         didSet {
             if !commandPalettePresented { sharedSearch.reset() }
@@ -161,6 +221,10 @@ public final class WorkspaceModel {
         }
     }
 
+    var controlAccent: TraceControlAccent {
+        didSet { preferences?.set(controlAccent.rawValue, forKey: "trace.controlAccent") }
+    }
+
     public let isDevelopment: Bool
     let transfer: TransferModel
     let overview: OverviewModel
@@ -184,14 +248,21 @@ public final class WorkspaceModel {
     private var presentReminderWindow: (@MainActor () -> Void)?
     private var handlingReminder = false
     private var presentQuickEntry: (@MainActor () -> Void)?
-    private(set) var lastKnownScope: SharedSearchScope?
+    private(set) var lastKnownScope: SharedSearchScope? {
+        didSet {
+            if lastKnownScope != oldValue { navigationHistory.clear() }
+        }
+    }
     let client: CoreClient
     private let expectedProfile: String
     private let preferences: UserDefaults?
     private var closing = false
     private var navigationEpoch = 0
     private(set) var switchingDatabase = false {
-        didSet { updateSearchScope() }
+        didSet {
+            navigationHistory.clear()
+            updateSearchScope()
+        }
     }
 
     var sharedSearchScope: SharedSearchScope? {
@@ -236,6 +307,8 @@ public final class WorkspaceModel {
         #endif
         self.appearance = preferences?.string(forKey: "trace.appearance")
             .flatMap(TraceAppearance.init(rawValue:)) ?? .system
+        self.controlAccent = preferences?.string(forKey: "trace.controlAccent")
+            .flatMap(TraceControlAccent.init(rawValue:)) ?? .blue
         inbox.onMutation = { [weak self] in self?.reminders.requestSync() }
         focus.onMutation = { [weak self] in self?.reminders.requestSync() }
         focus.onTimeZoneChange = { [weak self] zone in
@@ -245,7 +318,9 @@ public final class WorkspaceModel {
         reminders.updateTimeZone(focus.calendarZone)
     }
 
-    public var canRefresh: Bool { !closing && !isChecking && !transfer.busy && !importBusy && !planner.saving }
+    public var canRefresh: Bool {
+        !closing && !isChecking && !transfer.busy && !importBusy && !planner.saving && !inbox.batchBusy
+    }
 
     public var isChecking: Bool {
         if case .checking = connection { return true }
@@ -279,7 +354,7 @@ public final class WorkspaceModel {
             }
             guard !closing else { return }
             if health.connected {
-                guard health.schema == 1, let workspace = health.workspace else {
+                guard health.schema == 3, let workspace = health.workspace else {
                     throw CoreClientError.protocolViolation
                 }
                 let scope = SharedSearchScope(workspace: workspace, database: health.database)
@@ -301,6 +376,11 @@ public final class WorkspaceModel {
                 }
                 healthProblem = problem
                 connection = .unavailable(problem.message)
+                // A rollback can select a valid v1 database. Its identity is no longer
+                // ambiguous and the only available maintenance action is its upgrade.
+                if problem.code == "DB_UPGRADE_REQUIRED" {
+                    await client.finishWorkspaceRefresh()
+                }
             }
         } catch is CancellationError {
             if !closing { connection = .waiting }
@@ -314,6 +394,7 @@ public final class WorkspaceModel {
 
     private func resetWorkspaceCaches(preserveDraft: Bool) {
         navigationEpoch += 1
+        linkedEntryOrigin = nil
         overview.reset()
         transfer.clearPreview()
         if !preserveDraft || !inbox.hasChanges { inbox.reset() }
@@ -415,7 +496,7 @@ public final class WorkspaceModel {
         case .snooze:
             return await reminders.snooze(payload)
         case .complete:
-            guard !inbox.hasChanges, !importBusy else { return false }
+            guard !inbox.hasChanges, !importBusy, !inbox.batchBusy else { return false }
             do {
                 _ = try await client.markEntry(entry, completed: true)
                 entryChange += 1
@@ -464,14 +545,14 @@ public final class WorkspaceModel {
     }
 
     func retryAutomaticBackup() async {
-        guard !closing, canExport, !transfer.busy, !importBusy, !planner.saving else { return }
+        guard !closing, canExport, !transfer.busy, !importBusy, !planner.saving, !inbox.batchBusy else { return }
         lastAutomaticCheck = Date()
         _ = await transfer.runAutomaticBackup()
     }
 
     var canSwitchDatabase: Bool {
         !closing && !isChecking && !transfer.busy && !importBusy && !switchingDatabase
-            && !handlingReminder && !inbox.hasChanges && !capture.saving && !planner.saving
+            && !handlingReminder && !inbox.hasChanges && !capture.saving && !planner.saving && !inbox.batchBusy
     }
 
     func applyPlannerChange(_ change: PlannerChange) async {
@@ -546,13 +627,26 @@ public final class WorkspaceModel {
         personalQuarter.reset()
     }
 
-    func openLinkedEntry(_ destination: EntryDestination, scope: SharedSearchScope? = nil) async {
-        guard !destination.isPrivate, !switchingDatabase, !importBusy, matchesSearchScope(scope) else { return }
+    func openLinkedEntry(_ destination: EntryDestination, scope: SharedSearchScope? = nil,
+                         discardDraft: Bool = false) async {
+        guard !destination.isPrivate, !switchingDatabase, !importBusy, !inbox.batchBusy, !planner.saving,
+              matchesSearchScope(scope) else { return }
+        let source = section ?? .overview
         navigationEpoch += 1
         let request = navigationEpoch
         guard await canContinueNavigation(request, busy: { self.inbox.busy }), matchesSearchScope(scope) else { return }
-        await inbox.reveal(id: destination.id, isPrivate: destination.isPrivate, completed: destination.completed)
-        if navigationEpoch == request && !closing && matchesSearchScope(scope) { section = .inbox }
+        if inbox.selected?.id == destination.id && (inbox.hasChanges || scope != nil) {
+            guard inbox.selected?.isPrivate == false else { return }
+        } else {
+            guard !inbox.hasChanges || discardDraft else { return }
+            await inbox.reveal(id: destination.id, isPrivate: destination.isPrivate, completed: destination.completed)
+        }
+        guard request == navigationEpoch, !closing, !Task.isCancelled, !switchingDatabase, !importBusy,
+              !inbox.batchBusy, !planner.saving, matchesSearchScope(scope) else { return }
+        linkedEntryOrigin = scope == nil && source != .inbox && inbox.selected?.id == destination.id
+            ? EntryOrigin(section: source, entryID: destination.id) : nil
+        detailReveal += 1
+        section = .inbox
     }
 
     func openLinkedPerson(_ id: UUID, scope: SharedSearchScope? = nil) async {
@@ -565,12 +659,16 @@ public final class WorkspaceModel {
 
     private func openLinkedDirectory(_ id: UUID, directory: DirectoryModel, section: WorkspaceSection,
                                      scope: SharedSearchScope?) async {
-        guard !switchingDatabase, !importBusy, matchesSearchScope(scope) else { return }
+        guard !switchingDatabase, !importBusy, !inbox.batchBusy, matchesSearchScope(scope) else { return }
         navigationEpoch += 1
         let request = navigationEpoch
         guard await canContinueNavigation(request, busy: { directory.busy }), matchesSearchScope(scope) else { return }
-        await directory.open(id, clearSelectionOnFailure: scope != nil)
-        if navigationEpoch == request && !closing && matchesSearchScope(scope) { self.section = section }
+        if scope == nil || directory.selected?.id != id {
+            await directory.open(id, clearSelectionOnFailure: scope != nil)
+        }
+        guard request == navigationEpoch, !closing, !Task.isCancelled, matchesSearchScope(scope) else { return }
+        detailReveal += 1
+        self.section = section
     }
 
     private func matchesSearchScope(_ scope: SharedSearchScope?) -> Bool {
@@ -586,7 +684,8 @@ public final class WorkspaceModel {
     }
 
     func saveQuickEntry() async -> Bool {
-        guard !closing, !transfer.busy, !isChecking, !switchingDatabase, !importBusy, !planner.saving else { return false }
+        guard !closing, !transfer.busy, !isChecking, !switchingDatabase, !importBusy,
+              !planner.saving, !inbox.batchBusy else { return false }
         let previous = capture.appliedSuggestion
         capture.setContext(scope: sharedSearchScope, timeZone: focus.calendarZone.identifier)
         guard previous == capture.appliedSuggestion else { return false }
@@ -609,12 +708,13 @@ public final class WorkspaceModel {
     }
 
     public private(set) var workspaceIsKey = false
+    public private(set) var workspaceEditingText = false
     private weak var workspaceWindow: NSWindow?
 
     public private(set) var workspaceSheetPresented = false
 
     public var canNavigateWorkspace: Bool {
-        !importBusy && !switchingDatabase && !planner.saving && !workspaceSheetPresented
+        !importBusy && !switchingDatabase && !planner.saving && !workspaceSheetPresented && !inbox.batchBusy
             && workspaceWindow?.attachedSheet == nil && !commandPalettePresented
     }
 
@@ -624,6 +724,11 @@ public final class WorkspaceModel {
 
     public func attachWorkspaceWindow(_ window: NSWindow) {
         workspaceWindow = window
+    }
+
+    public func trackWorkspaceResponder(_ window: NSWindow) {
+        guard window === workspaceWindow else { return }
+        workspaceEditingText = (window.firstResponder as? NSTextView)?.isEditable == true
     }
 
     public func trackWorkspaceWindow(_ window: NSWindow?, isKey: Bool) {
@@ -645,6 +750,8 @@ public final class WorkspaceModel {
 
     public func close() async {
         closing = true
+        linkedEntryOrigin = nil
+        navigationHistory.clear()
         planner.reset()
         resetPersonal()
         overview.reset()

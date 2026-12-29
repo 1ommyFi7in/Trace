@@ -21,6 +21,8 @@ import (
 type quarterInput struct {
 	Year    int
 	Quarter int
+	Month   int
+	Week    string
 	Zone    *time.Location
 	Filter  store.QuarterFilter
 }
@@ -161,28 +163,75 @@ func (s *Service) quarterRequest(ctx context.Context, request rpc.Request) (any,
 
 func parseQuarter(params fields) (quarterInput, error) {
 	var input quarterInput
-	if json.Unmarshal(params["year"], &input.Year) != nil || input.Year < 1 || input.Year > 9999 ||
-		json.Unmarshal(params["quarter"], &input.Quarter) != nil || input.Quarter < 1 || input.Quarter > 4 {
-		return input, store.ErrEntryInvalid
-	}
 	private, ok := readPrivate(params)
 	if !ok {
 		return input, store.ErrEntryInvalid
 	}
-	month := time.Month((input.Quarter-1)*3 + 1)
-	zone, from, until, err := localMonths(input.Year, month, 3, params["timeZone"])
+	input.Filter.Private = private
+	if input.Filter.PersonID, ok = quarterFilterID(params, "personId"); !ok {
+		return input, store.ErrEntryInvalid
+	}
+	if input.Filter.ProjectID, ok = quarterFilterID(params, "projectId"); !ok {
+		return input, store.ErrEntryInvalid
+	}
+	zone, from, until, err := input.bounds(params)
 	if err != nil {
 		return input, err
 	}
 	delete(params, "year")
 	delete(params, "quarter")
+	delete(params, "month")
+	delete(params, "week")
 	delete(params, "timeZone")
 	input.Zone = zone
-	input.Filter = store.QuarterFilter{From: from, Until: until, Private: private}
+	input.Filter.From, input.Filter.Until = from, until
 	return input, nil
 }
 
+func quarterFilterID(params fields, key string) (*string, bool) {
+	raw, present := params[key]
+	if !present {
+		return nil, true
+	}
+	delete(params, key)
+	id, ok := entryID(raw)
+	return &id, ok
+}
+
+func (input *quarterInput) bounds(params fields) (*time.Location, time.Time, time.Time, error) {
+	invalid := store.ErrEntryInvalid
+	if raw, present := params["week"]; present {
+		if params["year"] != nil || params["quarter"] != nil || params["month"] != nil ||
+			json.Unmarshal(raw, &input.Week) != nil {
+			return nil, time.Time{}, time.Time{}, invalid
+		}
+		first, err := time.Parse(time.DateOnly, input.Week)
+		if err != nil || first.Year() < 1 || first.Weekday() != time.Monday {
+			return nil, time.Time{}, time.Time{}, invalid
+		}
+		return localDates(first, first.AddDate(0, 0, 7), params["timeZone"])
+	}
+	if json.Unmarshal(params["year"], &input.Year) != nil || input.Year < 1 || input.Year > 9999 {
+		return nil, time.Time{}, time.Time{}, invalid
+	}
+	if raw, present := params["month"]; present {
+		if params["quarter"] != nil || json.Unmarshal(raw, &input.Month) != nil || input.Month < 1 || input.Month > 12 {
+			return nil, time.Time{}, time.Time{}, invalid
+		}
+		return localMonths(input.Year, time.Month(input.Month), 1, params["timeZone"])
+	}
+	if json.Unmarshal(params["quarter"], &input.Quarter) != nil || input.Quarter < 1 || input.Quarter > 4 {
+		return nil, time.Time{}, time.Time{}, invalid
+	}
+	return localMonths(input.Year, time.Month((input.Quarter-1)*3+1), 3, params["timeZone"])
+}
+
 func localMonths(year int, month time.Month, count int, rawZone json.RawMessage) (*time.Location, time.Time, time.Time, error) {
+	first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+	return localDates(first, first.AddDate(0, count, 0), rawZone)
+}
+
+func localDates(first, last time.Time, rawZone json.RawMessage) (*time.Location, time.Time, time.Time, error) {
 	name, ok := stringField(rawZone)
 	if !ok || name == "Local" || !quarterZoneName.MatchString(name) {
 		return nil, time.Time{}, time.Time{}, store.ErrEntryInvalid
@@ -191,8 +240,6 @@ func localMonths(year int, month time.Month, count int, rawZone json.RawMessage)
 	if err != nil {
 		return nil, time.Time{}, time.Time{}, store.ErrEntryInvalid
 	}
-	first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
-	last := first.AddDate(0, count, 0)
 	from, err := firstLocalDate(first.Add(-36*time.Hour), first, zone)
 	if err != nil {
 		return nil, time.Time{}, time.Time{}, err
@@ -208,7 +255,15 @@ func renderQuarter(q quarterInput, entries []store.Entry) quarterPreview {
 	} else {
 		report.WriteString("# Фактура")
 	}
-	fmt.Fprintf(&report, " — %d, квартал %d\n\nКритерий: дата создания записи (%s).\n\n", q.Year, q.Quarter, q.Zone)
+	switch {
+	case q.Week != "":
+		fmt.Fprintf(&report, " — неделя с %s", q.Week)
+	case q.Month != 0:
+		fmt.Fprintf(&report, " — %d, месяц %02d", q.Year, q.Month)
+	default:
+		fmt.Fprintf(&report, " — %d, квартал %d", q.Year, q.Quarter)
+	}
+	fmt.Fprintf(&report, "\n\nКритерий: дата создания записи (%s).\n\n", q.Zone)
 	for _, item := range entries {
 		fmt.Fprintf(&report, "## %s — %s\n\n", item.CreatedAt.In(q.Zone).Format(time.DateOnly), entryKindTitle(item.Kind))
 		markdownLiteral(&report, item.Body)
@@ -221,6 +276,14 @@ func renderQuarter(q quarterInput, entries []store.Entry) quarterPreview {
 	// Bind the preview to the exact text and revisions of the selected rows.
 	h := sha256.New()
 	fmt.Fprintln(h, markdown)
+	// Preserve legacy quarter fingerprints. A new filter must not approve
+	// another selection merely because it rendered the same visible rows.
+	if q.Filter.ProjectID != nil {
+		fmt.Fprintf(h, "project:%s\n", *q.Filter.ProjectID)
+	}
+	if q.Filter.PersonID != nil {
+		fmt.Fprintf(h, "person:%s\n", *q.Filter.PersonID)
+	}
 	for _, item := range entries {
 		fmt.Fprintf(h, "%s:%d\n", item.ID, item.Revision)
 	}

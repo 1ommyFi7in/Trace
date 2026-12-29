@@ -18,7 +18,7 @@ func (s *Service) explainFocus(ctx context.Context, params fields) (any, *rpc.Er
 	if err != nil {
 		return nil, recordsProblem(err), false
 	}
-	if _, err := s.inspect(ctx); err != nil {
+	if err := s.inspectPage(ctx, input.Cursor); err != nil {
 		return nil, recordsProblem(err), false
 	}
 	plan, err := store.ExplainFocus(ctx, s.pool, query)

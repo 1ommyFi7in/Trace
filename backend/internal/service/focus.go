@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"time"
@@ -26,12 +24,6 @@ type focusParams struct {
 	Limit  int
 }
 
-type focusCursor struct {
-	Scope   focusScope
-	Query   store.FocusQuery
-	Expires time.Time
-}
-
 type focusPage struct {
 	Overdue    []store.Entry `json:"overdue"`
 	Today      []store.Entry `json:"today"`
@@ -49,7 +41,7 @@ func (s *Service) focus(ctx context.Context, params fields) (any, *rpc.Error, bo
 	if err != nil {
 		return nil, recordsProblem(err), false
 	}
-	if _, err := s.inspect(ctx); err != nil {
+	if err := s.inspectPage(ctx, input.Cursor); err != nil {
 		return nil, recordsProblem(err), false
 	}
 	items, err := store.ListFocus(ctx, s.pool, query)
@@ -62,7 +54,7 @@ func (s *Service) focus(ctx context.Context, params fields) (any, *rpc.Error, bo
 	}
 	if key != nil {
 		query.After = key
-		cursor, err := s.storeFocusCursor(input.Scope, query)
+		cursor, err := s.focusCursors.remember(input.Scope, query, time.Now())
 		if err != nil {
 			return nil, recordsProblem(err), false
 		}
@@ -94,14 +86,11 @@ func parseFocus(params fields) (focusParams, error) {
 			}
 			input.Limit = limit
 		case "cursor":
-			if string(raw) != "null" {
-				value, valid := stringField(raw)
-				decoded, err := base64.RawURLEncoding.DecodeString(value)
-				if !valid || err != nil || len(decoded) != 16 || len(value) != 22 {
-					return input, store.ErrEntryInvalid
-				}
-				input.Cursor = value
+			cursor, err := parsePageCursor(raw)
+			if err != nil {
+				return input, err
 			}
+			input.Cursor = cursor
 		case "filters":
 			filter, valid := rpc.Object(raw)
 			if !valid {
@@ -130,11 +119,10 @@ func parseFocus(params fields) (focusParams, error) {
 
 func (s *Service) focusQuery(input focusParams) (store.FocusQuery, error) {
 	if input.Cursor != "" {
-		snapshot, ok := s.focusCursors[input.Cursor]
-		if !ok || snapshot.Scope != input.Scope || !snapshot.Expires.After(time.Now()) {
-			return store.FocusQuery{}, store.ErrEntryInvalid
+		query, err := s.focusCursors.lookup(input.Cursor, input.Scope, time.Now())
+		if err != nil {
+			return store.FocusQuery{}, err
 		}
-		query := snapshot.Query
 		query.Limit = input.Limit + 1
 		return query, nil
 	}
@@ -207,31 +195,6 @@ func firstLocalDate(start, civilDate time.Time, zone *time.Location) (time.Time,
 		return right, nil
 	}
 	return time.Time{}, errors.New("next local date not found")
-}
-
-func (s *Service) storeFocusCursor(scope focusScope, query store.FocusQuery) (string, error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", err
-	}
-	value := base64.RawURLEncoding.EncodeToString(id[:])
-	now := time.Now()
-	var oldest string
-	if s.focusCursors == nil {
-		s.focusCursors = make(map[string]focusCursor)
-	}
-	for key, cursor := range s.focusCursors {
-		if !cursor.Expires.After(now) {
-			delete(s.focusCursors, key)
-		} else if oldest == "" || cursor.Expires.Before(s.focusCursors[oldest].Expires) {
-			oldest = key
-		}
-	}
-	if len(s.focusCursors) >= 128 {
-		delete(s.focusCursors, oldest)
-	}
-	s.focusCursors[value] = focusCursor{Scope: scope, Query: query, Expires: now.Add(10 * time.Minute)}
-	return value, nil
 }
 
 func buildFocusPage(items []store.FocusItem, limit int) (focusPage, *store.FocusKey, error) {

@@ -85,8 +85,39 @@ final class TraceDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
         command.isEnabled = validateMenuItem(command)
     }
 
+    func syncHistoryMenu() {
+        guard let model, let menu = NSApp.mainMenu?.item(withTitle: "Переход")?.submenu else { return }
+        let commands = [
+            ("Назад", "[", #selector(goBack(_:))),
+            ("Вперёд", "]", #selector(goForward(_:))),
+        ]
+        for (title, shortcut, action) in commands {
+            guard let item = menu.item(withTitle: title) else { continue }
+            item.target = self
+            item.action = action
+            item.isEnabled = validateMenuItem(item)
+            let key = model.workspaceEditingText ? "" : shortcut
+            if item.keyEquivalent != key { item.keyEquivalent = key }
+            if !key.isEmpty { item.keyEquivalentModifierMask = .command }
+        }
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action == #selector(saveWorkspaceEntry(_:)) && model?.canSaveFocusedInboxEntry == true
+        guard let model else { return false }
+        if menuItem.action == #selector(saveWorkspaceEntry(_:)) { return model.canSaveFocusedInboxEntry }
+        guard model.workspaceIsKey, model.canNavigateWorkspace, let window = NSApp.keyWindow,
+              window.sheetParent == nil else { return false }
+        if menuItem.action == #selector(goBack(_:)) { return model.backSection != nil }
+        if menuItem.action == #selector(goForward(_:)) { return model.forwardSection != nil }
+        return false
+    }
+
+    @objc private func goBack(_ item: NSMenuItem) {
+        if validateMenuItem(item) { model?.goBack() }
+    }
+
+    @objc private func goForward(_ item: NSMenuItem) {
+        if validateMenuItem(item) { model?.goForward() }
     }
 
     @objc private func saveWorkspaceEntry(_ item: NSMenuItem) {
@@ -213,6 +244,14 @@ struct TraceApp: App {
                     delegate.attach(model, systemReminderCenter: systemReminderCenter)
                     model.activateAppearance()
                     delegate.syncSaveMenu()
+                    delegate.syncHistoryMenu()
+                }
+                .onChange(of: WorkspaceHistoryMenuState(model), initial: true) { _, _ in
+                    delegate.syncHistoryMenu()
+                    Task {
+                        await Task.yield()
+                        delegate.syncHistoryMenu()
+                    }
                 }
                 .onChange(of: model.canSaveFocusedInboxEntry, initial: true) { _, _ in
                     delegate.syncSaveMenu()
@@ -231,7 +270,7 @@ struct TraceApp: App {
                 }
                 #endif
         }
-        .defaultSize(width: 930, height: 580)
+        .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
@@ -240,19 +279,35 @@ struct TraceApp: App {
 
         Window("Быстрая запись", id: "quick-entry") {
             QuickEntryView(workspace: model)
-                .tint(.indigo)
+                .tint(model.controlTint)
         }
         .defaultSize(width: 510, height: 335)
         .windowResizability(.contentMinSize)
 
         Settings {
             TraceSettingsView(model: model)
-                .tint(.indigo)
+                .tint(model.controlTint)
         }
 
         MenuBarExtra("Trace", systemImage: "square.grid.2x2") {
             TraceMenu(model: model)
         }
+    }
+}
+
+private struct WorkspaceHistoryMenuState: Equatable {
+    let back: WorkspaceSection?
+    let forward: WorkspaceSection?
+    let canNavigate: Bool
+    let isKey: Bool
+    let editingText: Bool
+
+    @MainActor init(_ model: WorkspaceModel) {
+        back = model.backSection
+        forward = model.forwardSection
+        canNavigate = model.canNavigateWorkspace
+        isKey = model.workspaceIsKey
+        editingText = model.workspaceEditingText
     }
 }
 
@@ -287,6 +342,12 @@ private struct WorkspaceCommands: Commands {
             .keyboardShortcut("s")
         }
         CommandMenu("Переход") {
+            Button("Назад", action: model.goBack)
+                .keyboardShortcut(model.workspaceEditingText ? nil : KeyboardShortcut("["))
+                .disabled(!model.canNavigateWorkspace || !model.workspaceIsKey || model.backSection == nil)
+            Button("Вперёд", action: model.goForward)
+                .keyboardShortcut(model.workspaceEditingText ? nil : KeyboardShortcut("]"))
+                .disabled(!model.canNavigateWorkspace || !model.workspaceIsKey || model.forwardSection == nil)
             Button("Быстрый переход…") {
                 guard model.canNavigateWorkspace else { return }
                 openWindow(id: "workspace")
@@ -358,6 +419,7 @@ private struct WorkspaceHost: View {
                     },
                     onAttach: model.attachWorkspaceWindow,
                     onKeyChange: model.trackWorkspaceWindow,
+                    onResponderChange: model.trackWorkspaceResponder,
                     onSheetChange: model.trackWorkspaceSheet
                 )
                     .allowsHitTesting(false)
@@ -380,6 +442,7 @@ private struct WorkspaceWindowObserver: NSViewRepresentable {
     let onClose: () -> Void
     let onAttach: (NSWindow) -> Void
     let onKeyChange: (NSWindow?, Bool) -> Void
+    let onResponderChange: (NSWindow) -> Void
     let onSheetChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> Observer {
@@ -387,6 +450,7 @@ private struct WorkspaceWindowObserver: NSViewRepresentable {
         view.onClose = onClose
         view.onAttach = onAttach
         view.onKeyChange = onKeyChange
+        view.onResponderChange = onResponderChange
         view.onSheetChange = onSheetChange
         return view
     }
@@ -397,12 +461,15 @@ private struct WorkspaceWindowObserver: NSViewRepresentable {
         var onClose: (() -> Void)?
         var onAttach: ((NSWindow) -> Void)?
         var onKeyChange: ((NSWindow?, Bool) -> Void)?
+        var onResponderChange: ((NSWindow) -> Void)?
         var onSheetChange: ((Bool) -> Void)?
+        private var responderObservation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let notifications = NotificationCenter.default
             notifications.removeObserver(self)
+            responderObservation = nil
             if let window {
                 notifications.addObserver(self, selector: #selector(windowWillClose),
                                           name: NSWindow.willCloseNotification, object: window)
@@ -418,6 +485,14 @@ private struct WorkspaceWindowObserver: NSViewRepresentable {
                     guard let window, self?.window === window else { return }
                     self?.onAttach?(window)
                     self?.onKeyChange?(window, window.isKeyWindow)
+                    self?.onResponderChange?(window)
+                    self?.responderObservation = window.observe(\.firstResponder, options: [.new]) {
+                        [weak self] observed, _ in
+                        MainActor.assumeIsolated {
+                            guard self?.window === observed else { return }
+                            self?.onResponderChange?(observed)
+                        }
+                    }
                 }
             }
         }

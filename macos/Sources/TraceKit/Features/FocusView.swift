@@ -10,6 +10,7 @@ struct FocusView: View {
     var openProject: (UUID) -> Void
     var openInbox: () -> Void
     @State private var showFilters = false
+    @State private var inspected: UUID?
     @State private var showReminders = false
     @State private var dateEntry: TraceEntry?
     @State private var newEntry: FocusCreationDraft?
@@ -17,44 +18,57 @@ struct FocusView: View {
     private static let textIndent = TraceSpacing.iconRail + TraceSpacing.inline
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: TraceSpacing.section) {
-                masthead
-                VStack(alignment: .leading, spacing: TraceSpacing.related) {
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 640
+            let inset: CGFloat = compact ? 16 : 30
+            ScrollView {
+                VStack(alignment: .leading, spacing: compact ? 12 : 18) {
+                    masthead
                     navigation
-                    Divider()
-                    if let error = model.error { failure(error) }
-                    if let error = model.editError, dateEntry == nil && newEntry == nil { failure(error) }
-                    if let notice = model.moveNotice {
-                        TraceChoiceRow {
-                            Label(notice, systemImage: "checkmark.circle")
-                                .foregroundStyle(.secondary)
-                            if model.mode != .upcoming {
-                                Button("Будущие дела") { model.mode = .upcoming }
+                    VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                        if let error = model.error { failure(error) }
+                        if let error = model.editError, dateEntry == nil && newEntry == nil { failure(error) }
+                        if let notice = model.moveNotice {
+                            TraceChoiceRow {
+                                Label(notice, systemImage: "checkmark.circle")
+                                    .foregroundStyle(.secondary)
+                                if model.mode != .upcoming {
+                                    Button("Будущие дела") { model.mode = .upcoming }
+                                }
+                            }
+                            .padding(.leading, Self.textIndent)
+                        }
+                        if model.busy && !model.didLoad {
+                            ProgressView("Загружаем дела…")
+                                .controlSize(.small)
+                                .padding(.leading, Self.textIndent)
+                                .padding(.vertical, TraceSpacing.related)
+                        } else if currentGroupsEmpty && model.error == nil {
+                            empty
+                        } else {
+                            if geometry.size.width >= 950, let entry = inspectedEntry {
+                                HStack(alignment: .top, spacing: 18) {
+                                    groups
+                                    FocusInspector(entry: entry, model: model) { editDates(entry) }
+                                        .frame(width: min(315, geometry.size.width * 0.26))
+                                }
+                            } else {
+                                groups
                             }
                         }
-                        .padding(.leading, Self.textIndent)
-                    }
-                    if model.busy && !model.didLoad {
-                        ProgressView("Загружаем дела…")
-                            .controlSize(.small)
-                            .padding(.leading, Self.textIndent)
-                            .padding(.vertical, TraceSpacing.related)
-                    } else if currentGroupsEmpty && model.error == nil {
-                        empty
-                    } else {
-                        groups
-                    }
-                    if model.canLoadMore {
-                        Button("Загрузить ещё") { Task { await model.loadMore() } }
-                            .traceAction()
-                            .padding(.leading, Self.textIndent)
-                            .disabled(model.busy)
+                        if model.canLoadMore {
+                            Button("Загрузить ещё") { Task { await model.loadMore() } }
+                                .traceAction()
+                                .padding(.leading, Self.textIndent)
+                                .disabled(model.busy)
+                        }
                     }
                 }
-                .tracePanel()
+                .frame(maxWidth: 1160, alignment: .leading)
+                .padding(.horizontal, inset)
+                .padding(.vertical, compact ? 12 : 24)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
-            .tracePage()
         }
         .traceSectionBackground()
         .task {
@@ -62,6 +76,9 @@ struct FocusView: View {
             if model.didLoad { await model.prepareCreationOptions() }
         }
         .task(id: "\(model.calendarZone.identifier):\(clockChange)") { await watchDayBoundary() }
+        .onChange(of: scope) { _, _ in
+            inspected = nil
+        }
         .onChange(of: model.mode) { _, _ in reload() }
         .onChange(of: model.filters) { _, _ in reload() }
         .onChange(of: model.zone) { _, _ in reload() }
@@ -79,30 +96,22 @@ struct FocusView: View {
     }
 
     private var masthead: some View {
-        VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    heading.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: TraceSpacing.inline)
-                    reminderButton.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-                    heading
-                    reminderButton
-                }
-            }
-            TraceChoiceRow {
-                createButton(.action, symbol: "plus", marker: "focus-add-action", primary: true)
-                createButton(.waiting, symbol: "clock.badge.plus", marker: "focus-add-waiting", primary: false)
-            }
+        TracePageHeader(title: "Фокус", subtitle: "Задачи и поручения из встреч, проектов и входящих.",
+                        eyebrow: "Рабочий день") {
+            reminderButton
+            createButton(.waiting, symbol: "clock.badge.plus", marker: "focus-add-waiting", primary: false)
+            createButton(.action, symbol: "plus", marker: "focus-add-action", primary: true)
         }
-        .padding(.horizontal, 2)
     }
 
-    private var heading: some View {
-        var day = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "ru_RU"))
-        day.timeZone = model.calendarZone
-        return TraceSectionHeading("План работы", subtitle: Date().formatted(day), symbol: "scope", tint: .orange)
+    private var inspectedEntry: TraceEntry? {
+        let entries = visibleGroups.flatMap(\.entries)
+        return entries.first { $0.id == inspected } ?? entries.first
+    }
+
+    private func editDates(_ entry: TraceEntry) {
+        model.prepareDates()
+        dateEntry = entry
     }
 
     private var reminderButton: some View {
@@ -112,7 +121,7 @@ struct FocusView: View {
     }
 
     private func createButton(_ kind: FocusCreationKind, symbol: String, marker: String, primary: Bool) -> some View {
-        Button(kind.title, systemImage: symbol) {
+        Button(kind == .action ? "Задача" : kind.title, systemImage: symbol) {
             model.prepareDates()
             let project = model.projects.first { $0.id == model.filters.projectId && $0.archivedAt == nil }
             let owner = model.people.first { $0.id == model.filters.ownerId && $0.archivedAt == nil }
@@ -123,11 +132,13 @@ struct FocusView: View {
         .smokeRenderedLabel(marker)
     }
 
-    private var currentGroupsEmpty: Bool {
+    private var currentGroupsEmpty: Bool { visibleGroups.isEmpty }
+
+    private var choice: FocusFilterChoice {
         switch model.mode {
-        case .active: model.groups.values.allSatisfy(\.isEmpty)
-        case .upcoming: model.upcoming.isEmpty
-        case .completed: model.completed.values.allSatisfy(\.isEmpty)
+        case .active: model.activeFilter
+        case .upcoming: .upcoming
+        case .completed: .completed
         }
     }
 
@@ -141,7 +152,7 @@ struct FocusView: View {
             case .completed: Label("Нет завершённых дел", systemImage: "checkmark.circle")
             }
         } description: {
-            if model.filters != .init() {
+            if model.filters != .init() || (model.mode == .active && choice != .all) {
                 Text("По выбранным фильтрам ничего не найдено.")
             } else if model.canLoadMore {
                 Text("Можно проверить следующие записи.")
@@ -151,35 +162,34 @@ struct FocusView: View {
         } actions: {
             if model.filters != .init() {
                 Button("Сбросить фильтры") { model.filters = .init() }
-            } else if model.mode != .active {
-                Button("К актуальным делам") { model.mode = .active }
+            } else if model.mode != .active || choice != .all {
+                Button("К актуальным делам") { select(.all) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
+    private func select(_ value: FocusFilterChoice) {
+        if value.mode == .active { model.activeFilter = value }
+        inspected = nil
+        model.mode = value.mode
+    }
+
     private var navigation: some View {
-        VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            HStack(spacing: TraceSpacing.inline) {
-                Picker("Раздел", selection: $model.mode) {
-                    ForEach(FocusMode.allCases) { mode in
-                        Text(mode.title).tag(mode).smokeRenderedLabel("focus-mode:" + mode.rawValue)
+        VStack(alignment: .leading, spacing: 9) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { chips }.fixedSize()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach([FocusFilterChoice.all, .overdue, .today, .upcoming], content: filterButton)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach([FocusFilterChoice.waiting, .undated, .completed], content: filterButton)
                     }
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 355, alignment: .leading)
-                .smokeRenderedLabel("focus-modes")
-                Spacer(minLength: 2)
-                if model.busy && model.didLoad { ProgressView().controlSize(.small) }
-                Button("Обновить", systemImage: "arrow.clockwise", action: reload)
-                    .labelStyle(.iconOnly)
-                    .traceAction()
-                    .help("Обновить список")
-                    .disabled(model.busy)
             }
-            .padding(.leading, Self.textIndent)
-            HStack {
+            .smokeRenderedLabel("focus-modes")
+            HStack(spacing: 8) {
                 DisclosureGroup(isExpanded: $showFilters) {
                     filterOptions
                 } label: {
@@ -187,6 +197,7 @@ struct FocusView: View {
                         .smokeRenderedLabel("layout-focus-filters")
                 }
                 .disclosureGroupStyle(FocusFilterDisclosure())
+                .padding(.leading, 12)
                 .onChange(of: showFilters) { _, visible in
                     if visible { Task { await model.prepareCreationOptions() } }
                 }
@@ -198,8 +209,34 @@ struct FocusView: View {
                         .help("Сбросить фильтры")
                         .smokeRenderedLabel("focus-reset-filters")
                 }
+                if model.busy && model.didLoad { ProgressView().controlSize(.small) }
+                Button("Обновить", systemImage: "arrow.clockwise", action: reload)
+                    .labelStyle(.iconOnly)
+                    .traceAction()
+                    .help("Обновить список")
+                    .disabled(model.busy)
             }
+            .font(.system(size: 12, weight: .medium))
         }
+    }
+
+    private var chips: some View {
+        ForEach(FocusFilterChoice.allCases, content: filterButton)
+    }
+
+    private func filterButton(_ value: FocusFilterChoice) -> some View {
+        Button { select(value) } label: {
+            Text(value.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(choice == value ? TraceTheme.accent : TraceTheme.muted)
+                .padding(.horizontal, 10).frame(height: 32)
+                .background(choice == value ? TraceTheme.wash : TraceTheme.paper, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(choice == value ? .clear : TraceTheme.line))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .accessibilityAddTraits(choice == value ? .isSelected : [])
+        .smokeRenderedLabel(value == .all || value.mode != .active ? "focus-mode:" + value.mode.rawValue : nil)
     }
 
     private var filterOptions: some View {
@@ -241,52 +278,45 @@ struct FocusView: View {
         .padding(.top, TraceSpacing.inline)
     }
 
-    @ViewBuilder private var groups: some View {
+    private var visibleGroups: [FocusSection] {
         switch model.mode {
         case .active:
-            ForEach(FocusGroup.allCases) { group in
-                let entries = model.groups[group, default: []]
-                if !entries.isEmpty {
-                    groupRows(title: group.title, symbol: group.symbol, entries: entries,
-                              tint: group == .overdue ? .orange : group == .followUp ? .teal : .indigo)
-                }
-            }
+            return choice.sections(model.groups)
         case .upcoming:
-            if !model.upcoming.isEmpty {
-                groupRows(title: "Предстоящие дела", symbol: "calendar", entries: model.upcoming, tint: .teal)
-            }
+            return model.upcoming.isEmpty ? [] : [FocusSection(title: "Предстоящие дела", entries: model.upcoming)]
         case .completed:
-            ForEach(FocusCompletedKind.allCases) { kind in
+            return FocusCompletedKind.allCases.compactMap { kind in
                 let entries = model.completed[kind, default: []]
-                if !entries.isEmpty {
-                    groupRows(title: kind.title, symbol: "checkmark.circle", entries: entries, tint: .secondary)
-                }
+                return entries.isEmpty ? nil : FocusSection(title: kind.title, entries: entries)
             }
         }
     }
 
-    private func groupRows(title: String, symbol: String, entries: [TraceEntry], tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: TraceSpacing.inline) {
-                Image(systemName: symbol).foregroundStyle(tint)
-                    .frame(width: TraceSpacing.iconRail).accessibilityHidden(true)
-                Text(title).font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .smokeRenderedLabel("layout-focus-title:" + title)
-            }
-            .smokeRenderedLabel(title)
-            .padding(.top, TraceSpacing.inline)
-            .padding(.bottom, TraceSpacing.inline)
-            ForEach(entries) { entry in
-                FocusEntryRow(entry: entry, model: model,
-                              openEntry: openEntry, openProject: openProject, openPerson: openPerson) {
-                    model.prepareDates()
-                    dateEntry = entry
-                }
-                if entry.id != entries.last?.id { Divider().padding(.leading, Self.textIndent) }
+    private var groups: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(visibleGroups) { group in
+                groupRows(group)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func groupRows(_ group: FocusSection) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("\(group.title) · \(group.entries.count)").font(.system(size: 17, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .smokeRenderedLabel("layout-focus-title:" + group.title)
+                .smokeRenderedLabel(group.title)
+                .padding(.leading, Self.textIndent)
+                .padding(.bottom, 4)
+            ForEach(group.entries) { entry in
+                FocusEntryRow(entry: entry, model: model, openEntry: openEntry,
+                              openProject: openProject, openPerson: openPerson) { editDates(entry) }
+                    .onHover { if $0 { inspected = entry.id } }
+                if entry.id != group.entries.last?.id { Divider().padding(.leading, Self.textIndent) }
+            }
+        }
+        .tracePanel(padding: 12)
     }
 
     private func failure(_ text: String) -> some View {
@@ -348,7 +378,7 @@ private struct FocusEntryRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Button { openEntry(EntryDestination(entry)) } label: {
                     let summary = TraceMarkdown.summary(entry.body)
-                    Text(summary).font(.body.weight(.medium))
+                    Text(summary).font(.system(size: 13, weight: .semibold))
                         .lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -383,7 +413,7 @@ private struct FocusEntryRow: View {
                     .frame(minWidth: 155, alignment: .leading)
                 }
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 14)
     }
 
     private var metadata: some View {
@@ -392,8 +422,8 @@ private struct FocusEntryRow: View {
                 .fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 4) { details }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(.system(size: 11))
+        .foregroundStyle(TraceTheme.muted)
     }
 
     @ViewBuilder private var details: some View {
@@ -402,7 +432,11 @@ private struct FocusEntryRow: View {
                 .foregroundStyle(.orange)
         }
         if let due = focusDate(entry.dueAt) {
-            Label(date(due), systemImage: "calendar")
+            let tint = due < Date() && entry.doneAt == nil ? TraceTheme.danger : TraceTheme.accent
+            Text(date(due))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 7).padding(.vertical, 4)
+                .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityLabel("Срок: " + date(due))
         }
         if let followUp = focusDate(entry.followUpAt) {

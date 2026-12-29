@@ -29,14 +29,17 @@ enum TraceSpacing {
 }
 
 enum TraceRadius {
-    static let panel: CGFloat = 18
+    static let panel: CGFloat = 14
     static let editor: CGFloat = 14
     static let row: CGFloat = 10
+    static let control: CGFloat = 8
+    static let navigation: CGFloat = 13
 }
 
 struct TraceControlStyle: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.traceControlTint) private var tint
     let primary: Bool
     #if TRACE_RELEASE_SMOKE
     @Environment(\.traceSmokeAccessibility) private var smokeAccess
@@ -53,8 +56,8 @@ struct TraceControlStyle: ViewModifier {
                                                  increasedContrast: contrast == .increased || accessibilityOverride)
         #if compiler(>=6.2)
         if #available(macOS 26, *), surface == .glass {
-            if primary { content.buttonStyle(.glassProminent) }
-            else { content.buttonStyle(.glass) }
+            if primary { content.buttonStyle(.glassProminent).tint(tint) }
+            else { content.buttonStyle(.glass).tint(nil as Color?) }
         } else {
             standard(content)
         }
@@ -64,7 +67,7 @@ struct TraceControlStyle: ViewModifier {
     }
 
     @ViewBuilder private func standard(_ content: Content) -> some View {
-        if primary { content.buttonStyle(.borderedProminent) }
+        if primary { content.buttonStyle(.borderedProminent).tint(tint) }
         else { content.buttonStyle(.bordered) }
     }
 }
@@ -92,8 +95,7 @@ struct TraceDesignMonitor: ViewModifier {
 extension View {
     func traceAction(primary: Bool = false) -> some View {
         modifier(TraceControlStyle(primary: primary))
-            .buttonBorderShape(.capsule)
-            .tint(primary ? TraceTheme.accent : nil)
+            .buttonBorderShape(.roundedRectangle(radius: TraceRadius.control))
     }
 
     func tracePage(padding: CGFloat = TraceSpacing.page) -> some View {
@@ -204,6 +206,7 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
     var find: (() -> Void)? = nil
     var onCompactOpen: (() -> Void)? = nil
     var onWidthClassChange: ((Bool) -> Void)? = nil
+    var pageLayoutWidth: CGFloat = .infinity
     @ViewBuilder let records: () -> Records
     @ViewBuilder let detail: () -> Detail
     @FocusState private var backFocused: Bool
@@ -212,9 +215,10 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let wide = size.width >= 720
+            let pageLayout = size.width >= pageLayoutWidth
+            let wide = size.width >= 720 && !pageLayout
             let showDetail = detailPresented && hasDetail
-            let inset = TraceSpacing.related
+            let inset = pageLayout ? TraceSpacing.page : TraceSpacing.related
             let availableWidth = max(0, size.width - 2 * inset)
             let minimumDetailWidth: CGFloat = 410
             let listWidths = 230...max(230, min(availableWidth - minimumDetailWidth - inset, availableWidth * 0.44))
@@ -225,7 +229,7 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
                     records()
                         .frame(width: wide ? listWidth : availableWidth)
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .traceSurface()
+                        .traceSurface(if: !pageLayout)
                 }
                 if wide {
                     TraceRecordDivider(width: listWidth, bounds: listWidths) { preferredListWidth = $0 }
@@ -239,7 +243,7 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
                         detail()
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
-                    .traceSurface()
+                    .traceSurface(if: !pageLayout)
                     .onAppear {
                         if !wide {
                             if let onCompactOpen { onCompactOpen() }
@@ -281,6 +285,12 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
     private func goBack() {
         detailPresented = false
         onBack()
+    }
+}
+
+extension View {
+    @ViewBuilder func traceSurface(if visible: Bool) -> some View {
+        if visible { traceSurface() } else { self }
     }
 }
 
@@ -349,23 +359,40 @@ private struct TraceResizeCursor: NSViewRepresentable {
 }
 
 enum TraceTheme {
-    static let accent = Color.indigo
-    static let ocean = Color.teal
-    static let paper = Color(nsColor: .controlBackgroundColor)
+    static let accent = adaptive(0x174eae, 0x94bbff)
+    static let primary = adaptive(0x225bc3, 0x285fac)
+    static let ocean = adaptive(0x17604a, 0x9be2bf)
+    static let danger = adaptive(0x9d2943, 0xffadc1)
+    static let warning = adaptive(0x78440d, 0xf5ca8c)
+    static let paper = adaptive(0xffffff, 0x292929)
+    static let canvas = adaptive(0xeeeeee, 0x191919)
+    static let line = adaptive(0xd6d6d6, 0x454545)
+    static let soft = adaptive(0xe6e6e6, 0x232323)
+    static let muted = adaptive(0x535353, 0xb8b8b8)
+    static let wash = adaptive(0x2568d4, 0x81b2fc).opacity(0.16)
+
+    private static func adaptive(_ light: Int, _ dark: Int) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                           green: CGFloat((rgb >> 8) & 0xff) / 255,
+                           blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
+        })
+    }
 
     static func tint(for section: WorkspaceSection) -> Color {
         switch section {
-        case .overview: .indigo
+        case .overview: accent
         case .inbox: .blue
         case .focus: .orange
-        case .planner: .indigo
+        case .planner: accent
         case .calendar: .red
         case .people: .purple
-        case .projects: .teal
+        case .projects: ocean
         case .meetings: .pink
         case .quarter: .cyan
         case .personal: .purple
-        case .transfer: .teal
+        case .transfer: ocean
         case .settings: .secondary
         }
     }
@@ -406,7 +433,7 @@ struct TraceSectionHeading: View {
         HStack(alignment: .center, spacing: TraceSpacing.related) {
             TraceGlyph(symbol: symbol, tint: tint, size: 40)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(title).font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 if let subtitle {
                     Text(subtitle).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -432,16 +459,7 @@ extension View {
     }
 
     func traceSectionBackground() -> some View {
-        background(TraceCanvas())
-    }
-}
-
-private struct TraceCanvas: View {
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        TraceTheme.paper
-            .overlay(Color.black.opacity(scheme == .dark ? 0.20 : 0.035))
+        background(TraceTheme.canvas)
     }
 }
 
@@ -453,7 +471,7 @@ private struct TraceSurface: ViewModifier {
         return content
             .background(TraceTheme.paper, in: shape)
             .overlay {
-                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.7 : 0.12),
+                shape.strokeBorder(contrast == .increased ? Color.primary : TraceTheme.line,
                                    lineWidth: contrast == .increased ? 2 : 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -461,7 +479,19 @@ private struct TraceSurface: ViewModifier {
     }
 }
 
+private struct TraceControlTintKey: EnvironmentKey {
+    static let defaultValue = TraceTheme.primary
+}
+
+extension EnvironmentValues {
+    var traceControlTint: Color {
+        get { self[TraceControlTintKey.self] }
+        set { self[TraceControlTintKey.self] = newValue }
+    }
+}
+
 private struct TraceSelection: ViewModifier {
+    @Environment(\.traceControlTint) private var tint
     @Environment(\.colorSchemeContrast) private var contrast
     let selected: Bool
     let hovered: Bool
@@ -470,8 +500,8 @@ private struct TraceSelection: ViewModifier {
         content.background {
             let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
             if selected {
-                shape.fill(TraceTheme.accent.opacity(contrast == .increased ? 0.24 : 0.16))
-                shape.strokeBorder(TraceTheme.accent.opacity(contrast == .increased ? 0.85 : 0.35))
+                shape.fill(tint.opacity(contrast == .increased ? 0.28 : 0.17))
+                shape.strokeBorder(tint.opacity(contrast == .increased ? 0.85 : 0.25))
             } else if hovered {
                 shape.fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.06))
             }

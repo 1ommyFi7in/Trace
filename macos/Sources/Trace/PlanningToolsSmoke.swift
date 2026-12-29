@@ -15,21 +15,25 @@ extension ReleaseSmokeHarness {
                 "calendar": "conflict+first-free+draft+cancel"]
     }
 
-    private func planningID(_ index: Int) -> String {
+    func planningID(_ index: Int) -> String {
         String(format: "24000000-0000-4000-8000-%012d", index)
     }
 
-    private func see(_ marker: String, in window: NSWindow) async throws {
+    func see(_ marker: String, in window: NSWindow) async throws {
         let label = try await wait("missing:" + marker) { nativeLabel(marker, window: window) }
         if label.visibleRect.isEmpty { label.scrollToVisible(label.bounds) }
         _ = try await wait("not_visible:" + marker) { visibleLabel(marker, window: window) }
     }
 
     // Search hints and sheet transitions can move a button after its first layout.
-    private func planningClick(_ marker: String, window: NSWindow) async throws {
+    func planningClick(_ marker: String, window: NSWindow) async throws {
+        try await waitForPlanningKey(window, step: "planning_key:" + marker)
         var last: NSRect?
+        let parent = window.sheetParent
+        var recovery = WorkspaceKeyRecovery()
         _ = try await wait("stable_button:" + marker) {
-            guard window.isKeyWindow, let label = visibleLabel(marker, window: window) else {
+            guard workspaceHasKey(window, recovery: &recovery, attachedTo: parent),
+                  let label = visibleLabel(marker, window: window) else {
                 last = nil
                 return nil as Bool?
             }
@@ -43,19 +47,22 @@ extension ReleaseSmokeHarness {
 
     private func planningSheet(_ parent: NSWindow, first marker: String) async throws -> NSWindow {
         let sheet = try await wait("sheet:" + marker) {
-            guard let sheet = parent.attachedSheet, sheet.isKeyWindow else { return nil as NSWindow? }
+            guard let sheet = parent.attachedSheet, sheet.isVisible else { return nil as NSWindow? }
             return sheet
         }
+        try await waitForPlanningKey(sheet, step: "sheet_key:" + marker)
         try await see(marker, in: sheet)
         return sheet
     }
 
     private func planningDismissed(_ window: NSWindow, step: String) async throws {
-        _ = try await wait(step) { window.attachedSheet == nil && window.isKeyWindow ? true : nil }
+        _ = try await wait(step) { window.attachedSheet == nil ? true : nil }
+        try await waitForWorkspaceKey(window, step: step + "_key")
     }
 
     private func exercisePortfolio(_ window: NSWindow, model: WorkspaceModel) async throws {
         let project = planningID(10)
+        try await see("overview-meeting:" + planningID(31), in: window)
         try await planningClick("overview-portfolio", window: window)
         let sheet = try await planningSheet(window, first: "portfolio-count:3")
         try await see("portfolio-overdue:" + project + ":2", in: sheet)

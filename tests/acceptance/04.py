@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'tests')]
-from db import Cluster, require, pack
+from db import Cluster, require, pack, storage_migrations
 from roundtrip import dispose_and_check, inspect_storage, rows
 
 
@@ -169,7 +169,7 @@ def mutate(source, target, kind):
 def verify_health(client, cluster):
     health = client.request('health')
     require(health['connected'] is True and health['profile'] == 'test'
-            and health['schema'] == 1 and health['database'] == cluster.state()['database']
+            and health['schema'] == 3 and health['database'] == cluster.state()['database']
             and health['workspace'] == cluster.verify(health['database']), 'Неверный health после переключения')
     return health
 
@@ -199,6 +199,8 @@ def cancel_export(binary, cluster, target):
     try:
         wait_for(lambda: activity(f"application_name='{appname}' AND wait_event='PgSleep'"))
         with core(binary, cluster) as client:
+            # Health and export preflight must not open the locked table while inspecting schema metadata.
+            require(client.request('health')['connected'] is True, 'Проверка схемы ждёт занятую таблицу')
             client.send(id='cancel-dump', method='backup.export', params={'directory': str(target)})
             wait_for(lambda: activity("application_name LIKE 'trace-maint-%' AND wait_event_type='Lock'"))
             client.send(id='cancel-dump', event='cancel')
@@ -279,7 +281,7 @@ def test_transfer(binary, a, b, root):
         a.compose('exec', '-T', 'db', 'pg_dump', '-U', 'trace_app', '-d', bad_db, '--format=custom',
                   '--no-owner', '--no-acl', stdout=file)
     bad_source = root / 'missing-columns.tracebackup'
-    pack(bad_dump, bad_source, workspace)
+    pack(bad_dump, bad_source, workspace, schema=1)
     pointer = b.active.read_bytes()
     try:
         b.restore(bad_source)
@@ -294,6 +296,43 @@ def test_transfer(binary, a, b, root):
         verify_health(client, b)
     require(b.active.read_bytes() == pointer and rows(b) == empty_rows and rows(a) == source_rows,
             'Невалидная внутренняя схема изменила активные данные')
+
+    # A complete ledger alone does not prove that the search indexes exist.
+    damaged = a.newdb()
+    a.sql(a.registry[0][2], damaged, transaction=True)
+    storage_migrations.migrate_candidate(a, damaged, 1)
+    workspace = a.verify(damaged)
+    literal = """CREATE INDEX entries_search_literal ON public.entries USING gin
+        (public.trace_search_hex(lower((CASE WHEN NOT private THEN body END)
+            COLLATE pg_catalog.pg_c_utf8)) public.gin_trgm_ops)"""
+    defects = (
+        ('missing-index', ''),
+        ('wrong-predicate', literal + ' WHERE private;'),
+        ('wrong-expression', literal.replace('THEN body', 'THEN kind') + ' WHERE NOT private;'),
+        ('wrong-opclass', """CREATE INDEX entries_search_literal ON public.entries USING gin
+                            (to_tsvector('pg_catalog.russian'::regconfig, body)) WHERE NOT private;"""),
+    )
+    for defect, replacement in defects:
+        a.sql('DROP INDEX IF EXISTS public.entries_search_literal; ' + replacement, damaged)
+        bad_dump = root / (defect + '.dump')
+        with bad_dump.open('xb') as file:
+            a.compose('exec', '-T', 'db', 'pg_dump', '-U', 'trace_app', '-d', damaged, '--format=custom',
+                      '--no-owner', '--no-acl', stdout=file)
+        bad_source = root / (defect + '.tracebackup')
+        pack(bad_dump, bad_source, workspace)
+        try:
+            b.restore(bad_source)
+        except ValueError as exc:
+            require('Неполная схема поиска' in str(exc), 'Причина отказа не связана с индексом')
+        else:
+            raise AssertionError(f'Python принял повреждённый индекс: {defect}')
+        with core(binary, b) as client:
+            bad_approval = client.request('backup.inspect', path=str(bad_source))['fingerprint']
+            client.request('backup.restore', path=str(bad_source), fingerprint=bad_approval,
+                           confirmed=True, error='INCOMPATIBLE_SCHEMA')
+            verify_health(client, b)
+        require(b.active.read_bytes() == pointer and rows(b) == empty_rows and rows(a) == source_rows,
+                f'Повреждённый индекс изменил активные данные: {defect}')
 
     with core(binary, b, TRACE_TEST_DOCKER_UNAVAILABLE='1') as client:
         client.request('backup.export', directory=str(exports), error='DB_UNAVAILABLE')

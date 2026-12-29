@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"local/trace/internal/rpc"
 	"local/trace/internal/store"
@@ -86,7 +87,7 @@ func (s *Service) people(ctx context.Context, method string, params fields) (any
 	if err != nil {
 		return nil, err
 	}
-	var name, role *string
+	var name, role, team *string
 	for key, raw := range patch {
 		switch key {
 		case "name":
@@ -95,6 +96,12 @@ func (s *Service) people(ctx context.Context, method string, params fields) (any
 				return nil, store.ErrEntryInvalid
 			}
 			name = &value
+		case "team":
+			value, valid := directoryText(raw, true, 640)
+			if !valid || utf8.RuneCountInString(value) > 160 {
+				return nil, store.ErrEntryInvalid
+			}
+			team = &value
 		case "role":
 			value, valid := directoryText(raw, true, 512)
 			if !valid {
@@ -113,12 +120,15 @@ func (s *Service) people(ctx context.Context, method string, params fields) (any
 	}
 	if method == "create" {
 		item := store.Person{ID: id, Name: *name}
+		if team != nil {
+			item.Team = *team
+		}
 		if role != nil {
 			item.Role = *role
 		}
 		return store.CreatePerson(ctx, s.pool, item)
 	}
-	return store.UpdatePerson(ctx, s.pool, id, name, role)
+	return store.UpdatePerson(ctx, s.pool, id, name, role, team)
 }
 
 func (s *Service) projects(ctx context.Context, method string, params fields) (any, error) {

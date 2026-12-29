@@ -15,40 +15,67 @@ struct PersonalView: View {
             switch self {
             case .notes: "Заметки и цели"
             case .agenda: "Личные 1:1"
-            case .quarter: "Итоги квартала"
+            case .quarter: "Личные итоги"
             }
         }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                ViewThatFits(in: .horizontal) {
-                    tabs.pickerStyle(.segmented).fixedSize()
-                    tabs.pickerStyle(.menu)
+        GeometryReader { geometry in
+            let page = geometry.size.width >= 1080 && geometry.size.height >= 600
+            VStack(spacing: 0) {
+                if page {
+                    TracePageHeader(title: "Личное", eyebrow: "Пространство") {
+                        closeButton("Закрыть личный раздел")
+                    }
+                    .padding([.horizontal, .top], TraceSpacing.page)
                 }
-                Spacer()
-                ViewThatFits(in: .horizontal) {
-                    closeButton("Закрыть личный раздел").fixedSize()
-                    closeButton("Закрыть").fixedSize()
+                HStack {
+                    ViewThatFits(in: .horizontal) {
+                        tabs.pickerStyle(.segmented).fixedSize()
+                        tabs.pickerStyle(.menu)
+                    }
+                    Spacer()
+                    if !page {
+                        ViewThatFits(in: .horizontal) {
+                            closeButton("Закрыть личный раздел").fixedSize()
+                            closeButton("Закрыть").fixedSize()
+                        }
+                    }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, TraceSpacing.panel)
-            .padding(.top, TraceSpacing.related)
-            switch tab {
-            case .notes:
-                PersonalNotesView(model: notes)
-            case .agenda:
-                MeetingView(model: meetings) { entry in
-                    notes.select(entry)
-                    tab = .notes
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, page ? TraceSpacing.page : TraceSpacing.panel)
+                .padding(.top, TraceSpacing.related)
+                switch tab {
+                case .notes:
+                    if page { privacyNotice }
+                    PersonalNotesView(model: notes, page: page)
+                case .agenda:
+                    MeetingView(model: meetings) { entry in
+                        notes.select(entry)
+                        tab = .notes
+                    }
+                case .quarter:
+                    QuarterView(model: quarter)
                 }
-            case .quarter:
-                QuarterView(model: quarter)
             }
         }
         .traceSectionBackground()
+    }
+
+    private var privacyNotice: some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            Label("Записи скрыты из общего пространства", systemImage: "lock")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(TraceTheme.accent)
+            Text("Личные записи доступны только в этом разделе. Они не попадают в общий поиск, обзор и общие отчёты.")
+                .font(.system(size: 13))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(TraceSpacing.section)
+        .background(TraceTheme.wash, in: RoundedRectangle(cornerRadius: TraceRadius.panel))
+        .padding(.horizontal, TraceSpacing.page)
+        .padding(.top, TraceSpacing.related)
     }
 
     private var tabs: some View {
@@ -68,6 +95,7 @@ struct PersonalView: View {
 
 private struct PersonalNotesView: View {
     @Bindable var model: PersonalModel
+    let page: Bool
     @State private var draft = PersonalDraft()
     @State private var editingEntry: TraceEntry?
     @State private var creationKind = PersonalNoteKind.feedback
@@ -88,10 +116,10 @@ private struct PersonalNotesView: View {
     var body: some View {
         TraceRecordSplit(detailPresented: $detailPresented, hasDetail: model.selection != nil,
                          accessibilityPrefix: "personal", onBack: requestSearchFocus, find: showSearch,
-                         onWidthClassChange: { wide = $0 }) {
+                         onWidthClassChange: { wide = $0 }, pageLayoutWidth: page ? 1080 : .infinity) {
             VStack(spacing: 0) {
                 listHeader
-                Divider()
+                if !page { Divider() }
                 if let error = model.error {
                     VStack(alignment: .leading) {
                         TraceNotice(message: error)
@@ -99,7 +127,7 @@ private struct PersonalNotesView: View {
                     }
                     .padding(TraceSpacing.related)
                 }
-                records
+                records.traceSurface(if: page)
                 if model.nextCursor != nil {
                     Button("Показать ещё") { Task { await model.load(append: true) } }
                         .disabled(model.busy)
@@ -159,7 +187,8 @@ private struct PersonalNotesView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(TraceSpacing.related)
+        .padding(page ? 0 : TraceSpacing.related)
+        .padding(.bottom, page ? TraceSpacing.related : 0)
     }
 
     @ViewBuilder private var records: some View {
@@ -188,13 +217,29 @@ private struct PersonalNotesView: View {
                 ForEach(visibleRows) { entry in
                     let summary = TraceMarkdown.summary(entry.body)
                     HStack(spacing: TraceSpacing.related) {
-                        TraceGlyph(symbol: symbol(entry), tint: .purple)
+                        if !page { TraceGlyph(symbol: symbol(entry), tint: TraceTheme.accent) }
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(summary).font(.body.weight(.medium)).lineLimit(2)
-                            Text(label(entry)).font(.caption).foregroundStyle(.secondary)
+                            Text(summary).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                            HStack {
+                                if let date = entry.creationDate { Text(date, format: .dateTime.day().month(.wide)) }
+                                Text(label(entry))
+                            }
+                            .font(.caption)
+                            .foregroundStyle(TraceTheme.muted)
                         }
+                        Spacer(minLength: 0)
+                        if page {
+                            Text("Скрыто")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(TraceTheme.accent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(TraceTheme.wash, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        Image(systemName: "chevron.right").foregroundStyle(TraceTheme.muted)
                     }
                     .traceRecordRow()
+                    .frame(minHeight: page ? 72 : 54)
                     .tag(entry.id)
                     .smokeRenderedLabel("personal-row:" + String(summary.characters))
                 }
@@ -208,7 +253,7 @@ private struct PersonalNotesView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: TraceSpacing.related) {
                     TraceChoiceRow {
-                        TraceSectionHeading(label(entry), symbol: symbol(entry), tint: .purple)
+                        TraceSectionHeading(label(entry), symbol: symbol(entry), tint: TraceTheme.accent)
                         Button("Изменить", systemImage: "square.and.pencil") { edit(entry) }
                             .traceAction()
                             .help("Изменить личную запись")
@@ -232,6 +277,7 @@ private struct PersonalNotesView: View {
                 .padding(TraceSpacing.section)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .traceSurface(if: page)
         } else {
             ContentUnavailableView("Выберите запись", systemImage: "doc.text")
         }

@@ -6,7 +6,7 @@ struct MeetingCalendarAvailabilityView: View {
     let calendar: Calendar
     let compact: Bool
     let isCurrent: () -> Bool
-    let choose: (Date) -> Void
+    let choose: (Date, Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var settings = MeetingCalendarAvailability.Settings()
@@ -23,14 +23,20 @@ struct MeetingCalendarAvailabilityView: View {
     var body: some View {
         let request = Request(current: isCurrent(), retry: retry)
         VStack(alignment: .leading, spacing: compact ? TraceSpacing.inline : TraceSpacing.related) {
-            HStack {
-                TraceSectionHeading("Подобрать время", subtitle: header,
-                                    symbol: "clock", tint: TraceTheme.ocean)
+            HStack(spacing: TraceSpacing.related) {
+                Text("Подобрать время")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Закрыть") { dismiss() }
+                    .traceAction()
                     .keyboardShortcut(.cancelAction)
                     .smokeRenderedLabel("calendar-availability-close")
             }
+            Text(header + " · Локальное расписание")
+                .font(.callout)
+                .foregroundStyle(TraceTheme.muted)
+            Divider()
             if !request.current {
                 ProgressView("Ждём освобождения хранилища…").controlSize(.small)
             } else if case .available(let meetings) = snapshot.result {
@@ -83,12 +89,12 @@ struct MeetingCalendarAvailabilityView: View {
             HStack {
                 duration("Новая встреча", minutes: $settings.duration)
                     .smokeRenderedLabel("calendar-duration")
-                duration("Другие встречи", minutes: $settings.assumption)
+                duration("Без длительности", minutes: $settings.assumption)
                     .smokeRenderedLabel("calendar-assumption")
             }
-            Text("Trace хранит только начало встречи. Для остальных встреч принимаем указанную длительность.")
+            Text("Для встреч без длительности используется выбранная оценка.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(TraceTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .pickerStyle(.menu)
@@ -107,7 +113,7 @@ struct MeetingCalendarAvailabilityView: View {
         return VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             timeline(plan)
             HStack {
-                Text("Начало встречи").font(.headline)
+                Text("Свободные интервалы").font(.headline)
                 Spacer()
                 Text("Шаг 15 мин").foregroundStyle(.secondary)
             }
@@ -118,13 +124,13 @@ struct MeetingCalendarAvailabilityView: View {
                     .smokeRenderedLabel("calendar-availability-empty")
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: clock.dateFormat == "HH:mm" ? 76 : 112),
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: clock.dateFormat == "HH:mm" ? 112 : 190),
                                                  spacing: 6)], spacing: 6) {
                         ForEach(plan.slots, id: \.start) { slot in
                             Button {
-                                if isCurrent() { choose(slot.start) }
+                                if isCurrent() { choose(slot.start, settings.duration) }
                             } label: {
-                                Text(clock.string(from: slot.start))
+                                Text(clock.string(from: slot.start) + "–" + clock.string(from: slot.end))
                                     .monospacedDigit()
                                     .frame(maxWidth: .infinity)
                             }

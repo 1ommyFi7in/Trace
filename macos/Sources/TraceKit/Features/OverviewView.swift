@@ -2,10 +2,10 @@ import AppKit
 import SwiftUI
 
 struct OverviewView: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.timeZone) private var calendarZone
     @State private var portfolio: ProjectPortfolioSession?
+    @State private var completing: UUID?
+    @State private var completionError: String?
 
     let model: WorkspaceModel
     let openEntry: (EntryDestination) -> Void
@@ -13,25 +13,25 @@ struct OverviewView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let compact = geometry.size.width < 640 || geometry.size.height < 520
-            let inset = compact ? TraceSpacing.compact : TraceSpacing.page
-            let width = min(geometry.size.width - 2 * inset, TraceSpacing.readingWidth)
+            let compact = geometry.size.width < 640 || geometry.size.height < 500
+            let inset: CGFloat = compact ? TraceSpacing.compact : 30
+            let width = max(0, min(geometry.size.width - 2 * inset, 1160))
+            let spacing: CGFloat = compact ? 10 : TraceSpacing.section
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? TraceSpacing.related : TraceSpacing.section) {
-                    header(width: width)
+                VStack(alignment: .leading, spacing: spacing) {
+                    header(compact: compact)
                     switch model.connection {
                     case .waiting, .checking:
                         ProgressView("Открываем хранилище…").controlSize(.small)
                     case .unavailable(let message):
                         unavailable(message)
                     case .connected:
-                        priorities(compact: compact)
-                        recent(compact: compact)
+                        dashboard(width: width, compact: compact)
                     }
                 }
-                .frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)
+                .frame(maxWidth: 1160, alignment: .leading)
                 .padding(.horizontal, inset)
-                .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
+                .padding(.vertical, spacing)
                 .frame(maxWidth: .infinity, alignment: .top)
             }
             .sheet(item: $portfolio) { session in
@@ -41,19 +41,22 @@ struct OverviewView: View {
             }
         }
         .traceSectionBackground()
-        .onAppear(perform: refresh)
+        .onAppear { refresh() }
         .onDisappear { model.overview.hide() }
         .onChange(of: model.lastKnownScope) { _, known in
             portfolio?.checkScope(known)
             if portfolio?.expired == true { portfolio = nil }
         }
-        .onChange(of: model.overviewDatabase) { _, _ in refresh() }
-        .onChange(of: model.entryChange) { _, _ in refresh() }
-        .onChange(of: model.focus.calendarZone) { _, _ in
-            model.overview.reset()
+        .onChange(of: model.sharedSearchScope) { _, _ in
+            completionError = nil
             refresh()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onChange(of: model.entryChange) { _, _ in refresh() }
+        .onChange(of: model.focus.calendarZone) { _, _ in refresh() }
+        .onChange(of: calendarZone) { _, _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh(reloadSchedule: true)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
         .task {
             while !Task.isCancelled {
@@ -64,91 +67,29 @@ struct OverviewView: View {
         }
     }
 
-    private var indigo: Color {
-        if !appearsActive || contrast == .increased { return .primary }
-        return scheme == .dark ? Color(red: 0.72, green: 0.69, blue: 1)
-            : Color(red: 0.29, green: 0.23, blue: 0.68)
-    }
+    private var overview: OverviewModel { model.overview }
 
-    private var coral: Color {
-        if !appearsActive || contrast == .increased { return .primary }
-        return scheme == .dark ? Color(red: 1, green: 0.64, blue: 0.60)
-            : Color(red: 0.67, green: 0.23, blue: 0.25)
-    }
-
-    private func header(width: CGFloat) -> some View {
-        let wide = width >= 820
-        let layout = wide
-            ? AnyLayout(HStackLayout(alignment: .center, spacing: TraceSpacing.related))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: TraceSpacing.related))
-        return layout {
-            HStack(spacing: TraceSpacing.related) {
-                TimelineView(.periodic(from: .now, by: 60)) { clock in
-                    let zone = model.focus.calendarZone
-                    HStack(spacing: TraceSpacing.related) {
-                        calendarLeaf(clock.date, zone: zone)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Ваш день")
-                                .font(.title.weight(.bold))
-                                .accessibilityAddTraits(.isHeader)
-                                .smokeRenderedLabel("layout-overview-title")
-                            Text(Self.calendarDate(clock.date, zone: zone))
-                                .font(.body)
-                                .foregroundStyle(.secondary)
-                                .smokeRenderedLabel("layout-overview-date")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if !wide, case .connected = model.connection {
-                    portfolioButton
-                }
-            }
-            if case .connected = model.connection {
-                if wide {
-                    HStack(spacing: TraceSpacing.inline) {
-                        portfolioButton
-                        quickActions
-                    }
-                    .controlSize(.large)
-                    .fixedSize(horizontal: true, vertical: false)
-                } else {
-                    TraceChoiceRow { quickActions }
-                        .controlSize(.regular)
-                }
+    private func header(compact: Bool) -> some View {
+        TimelineView(.periodic(from: .now, by: 60)) { clock in
+            TracePageHeader(title: "Мой день", subtitle: summary,
+                            eyebrow: Self.calendarDate(clock.date, zone: model.focus.calendarZone),
+                            smokePrefix: "layout-overview") {
+                if case .connected = model.connection, !compact { quickActions(compact: compact) }
             }
         }
     }
 
-    private var portfolioButton: some View {
-        Button("Портфель проектов", systemImage: "folder") {
-            if let scope = model.sharedSearchScope { portfolio = ProjectPortfolioSession(scope: scope) }
-        }
-        .traceAction()
-        .disabled(model.sharedSearchScope == nil)
-        .accessibilityIdentifier("overview-portfolio")
-        .smokeRenderedLabel("overview-portfolio")
+    private var summary: String? {
+        guard case .ready = overview.priorities else { return nil }
+        let overdue = overview.counts[.overdue, default: 0]
+        if overdue > 0 { return "В центре внимания: просрочено — \(overdue)." }
+        let today = overview.counts[.today, default: 0]
+        if today > 0 { return "На сегодня — \(today)." }
+        return nil
     }
 
-    private func calendarLeaf(_ date: Date, zone: TimeZone) -> some View {
-        let parts = Self.calendarParts(date, zone: zone)
-        let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
-        return VStack(spacing: 0) {
-            Text(parts.weekday.uppercased())
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 17)
-                .background(TraceTheme.accent)
-            Text(parts.day)
-                .font(.title2.weight(.semibold))
-                .monospacedDigit()
-                .frame(maxHeight: .infinity)
-        }
-        .frame(width: 52, height: 54)
-        .background(TraceTheme.paper)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(TraceTheme.accent.opacity(contrast == .increased ? 1 : 0.4)))
-        .accessibilityHidden(true)
+    private func openPortfolio() {
+        if let scope = model.sharedSearchScope { portfolio = ProjectPortfolioSession(scope: scope) }
     }
 
     static func calendarParts(_ date: Date, zone: TimeZone) -> (day: String, weekday: String) {
@@ -165,31 +106,37 @@ struct OverviewView: View {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.timeZone = zone
-        formatter.dateFormat = "EEEE, d MMMM yyyy"
+        formatter.dateFormat = "EEEE, d MMMM"
         let text = formatter.string(from: date)
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 
-    private var quickActions: some View {
+    private func scheduleDate(_ date: Date) -> String? {
+        let focusZone = model.focus.calendarZone
+        let offset = calendarZone.secondsFromGMT(for: date)
+        guard calendarZone.identifier != focusZone.identifier,
+              offset != focusZone.secondsFromGMT(for: date) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.timeZone = calendarZone
+        formatter.dateFormat = "d MMMM"
+        let hours = abs(offset) / 3600
+        let minutes = abs(offset) / 60 % 60
+        let suffix = minutes == 0 ? "" : String(format: ":%02d", minutes)
+        let label = offset == 0 ? "UTC" : "UTC\(offset < 0 ? "−" : "+")\(hours)\(suffix)"
+        return formatter.string(from: date) + " · " + label
+    }
+
+
+    private func quickActions(compact: Bool) -> some View {
         Group {
-            Button("Новая запись", systemImage: "square.and.pencil", action: model.openQuickEntry)
-                .traceAction(primary: true)
-                .help("Открыть быстрый ввод (⌘N)")
-                .accessibilityIdentifier("overview-create")
-                .smokeRenderedLabel("overview-create")
-            Button("Новая встреча…", systemImage: "calendar.badge.plus", action: newMeeting)
-                .traceAction()
-                .help("Записать встречу с человеком или по проекту")
-                .accessibilityIdentifier("overview-new-meeting")
-                .smokeRenderedLabel("overview-new-meeting")
             if model.isDevelopment {
-                Button("Импорт базы…", systemImage: "arrow.down.doc") { model.presentDataAction(.importDatabase) }
+                Button("Импорт базы…", systemImage: "externaldrive", action: { model.presentDataAction(.importDatabase) })
                     .traceAction()
-                    .help("Выбрать резервную копию базы")
                     .accessibilityIdentifier("overview-import")
                     .smokeRenderedLabel("overview-import")
             } else {
-                Menu("Импорт", systemImage: "arrow.down.doc") {
+                Menu("Импорт саммари", systemImage: "externaldrive") {
                     Button("Импортировать саммари…") { model.presentDataAction(.summary) }
                     Button("Импортировать Obsidian…") { model.presentDataAction(.obsidian) }
                     Divider()
@@ -199,60 +146,253 @@ struct OverviewView: View {
                 .accessibilityIdentifier("overview-import")
                 .smokeRenderedLabel("overview-import")
             }
+            Button("Быстрая запись  ⌘N", systemImage: "plus", action: model.openQuickEntry)
+                .traceAction()
+                .help("Открыть быстрый ввод (⌘N)")
+                .accessibilityIdentifier("overview-create")
+                .smokeRenderedLabel("overview-create")
+            Button("Новая встреча…", systemImage: "calendar.badge.plus", action: newMeeting)
+                .labelStyle(.iconOnly)
+                .traceAction()
+                .help("Записать встречу с человеком или по проекту")
+                .accessibilityIdentifier("overview-new-meeting")
+                .smokeRenderedLabel("overview-new-meeting")
+        }
+        .controlSize(compact ? .regular : .large)
+    }
+
+    @ViewBuilder private func dashboard(width: CGFloat, compact: Bool) -> some View {
+        if width >= 730 {
+            HStack(alignment: .top, spacing: 22) {
+                attention(compact: width < 890)
+                VStack(alignment: .leading, spacing: 18) {
+                    schedule
+                    risks
+                    recent
+                }
+                .frame(width: min(365, width * 0.36))
+            }
+        } else {
+            attention(compact: true)
+            schedule
+            risks
+            recent
+        }
+        dayThread
+    }
+
+    private func attention(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : 18) {
+            if let next = OverviewMeeting.spotlight(in: overview.meetings.items, at: Date()) {
+                OverviewMeetingCard(item: next, zone: calendarZone, compact: compact) {
+                    openMeeting(next)
+                }
+            }
+            priorities
+            let otherWaiting = overview.waiting.filter { item in
+                !attentionItems.contains { $0.id == item.id }
+            }
+            if !otherWaiting.isEmpty {
+                heading("Ожидаю ответа", link: "Все ожидания") {
+                    model.focus.mode = .active
+                    model.focus.activeFilter = .waiting
+                    model.section = .focus
+                }
+                ForEach(otherWaiting) { entry in
+                    row(entry, badge: "Ожидаю", tint: TraceTheme.warning, symbol: "clock")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func heading(_ title: String, link: String, id: String? = nil,
+                         action: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(title).font(.system(size: 17, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .smokeRenderedLabel("layout-overview-heading:" + title)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            Button(action: action) {
+                HStack(spacing: 5) {
+                    Text(link)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                        .accessibilityHidden(true)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(TraceTheme.accent)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+            .accessibilityIdentifier(id ?? link)
+            .smokeRenderedLabel(id)
         }
     }
 
-    private func priorities(compact: Bool) -> some View {
-        OverviewPanel(title: "Важное сегодня", symbol: "clock.badge.exclamationmark", tint: coral) {
-            sectionLink("Открыть Фокус") { model.section = .focus }
-        } content: {
-            switch model.overview.priorities {
-            case .loading:
-                loading
+    private var schedule: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heading("Расписание", link: "Календарь", id: "overview-today-calendar") {
+                guard model.sharedSearchScope != nil else { return }
+                model.meetingCalendarDate = Date()
+                model.section = .calendar
+            }
+            Text(scheduleDate(Date()) ?? Self.calendarDate(Date(), zone: calendarZone))
+                .font(.system(size: 12)).foregroundStyle(TraceTheme.muted)
+            Divider()
+            switch overview.meetings {
+            case .loading: loading
             case .failed(let message):
-                failure(message)
+                TraceNotice(message: message)
+                Button("Повторить") { refresh(reloadSchedule: true) }
+                    .disabled(overview.refreshing)
+                    .smokeRenderedLabel("overview-meetings-retry")
             case .ready(let items):
                 if items.isEmpty {
-                    emptyState("На сегодня дел нет", message: "Назначьте срок или напоминание в записи, чтобы увидеть её здесь.")
+                    Text("Нет запланированных встреч")
+                        .foregroundStyle(TraceTheme.muted)
+                        .smokeRenderedLabel("overview-meetings-empty")
+                }
+                ForEach(items) { item in
+                    meetingRow(item)
+                }
+            }
+        }
+    }
+
+    private func openMeeting(_ item: OverviewMeeting) {
+        guard let day = overview.day, day.scope == model.sharedSearchScope,
+              overview.meetings.items.contains(where: { $0.id == item.id }) else { return }
+        openEntry(EntryDestination(sharedID: item.id, completed: item.meeting.completed))
+    }
+
+    private func meetingRow(_ item: OverviewMeeting) -> some View {
+        Button { openMeeting(item) } label: {
+            HStack(spacing: 9) {
+                Text(OverviewMeetingCard.time(item.date, zone: calendarZone))
+                    .monospacedDigit().foregroundStyle(TraceTheme.muted)
+                    .frame(width: 40, alignment: .leading)
+                Capsule().fill(item.meeting.completed ? TraceTheme.muted : TraceTheme.accent)
+                    .frame(width: 3, height: 26).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(TraceMarkdown.summary(item.meeting.title.isEmpty ? "Встреча" : item.meeting.title))
+                        .fontWeight(.semibold).lineLimit(1)
+                    if let project = item.meeting.projectTitle {
+                        Text(project).font(.system(size: 11)).foregroundStyle(TraceTheme.muted).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if item.id == OverviewMeeting.next(in: overview.meetings.items, at: Date())?.id {
+                    badge("Далее", tint: TraceTheme.accent)
+                }
+            }
+            .font(.system(size: 12))
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .accessibilityElement(children: .combine)
+        .smokeRenderedLabel("overview-meeting:" + item.id.uuidString.lowercased())
+    }
+
+    private var attentionItems: [OverviewPriority] {
+        let items = overview.priorities.items
+        let actions = items.filter { $0.entry.kind != "waiting" }
+        return actions.isEmpty ? items : actions
+    }
+
+    private var priorities: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            heading("Требуют внимания", link: "Открыть фокус") {
+                model.focus.mode = .active
+                model.focus.activeFilter = .all
+                model.section = .focus
+            }
+            if let completionError { TraceNotice(message: completionError) }
+            switch overview.priorities {
+            case .loading: loading
+            case .failed(let message): failure(message)
+            case .ready(let items):
+                if items.isEmpty {
+                    emptyState("На сегодня дел нет", message: "Назначьте срок или напоминание в записи.")
                         .smokeRenderedLabel("overview-empty-priorities")
                 } else {
-                    ForEach(items) { item in
-                        row(item.entry, symbol: item.group.symbol, tint: coral, subtitle: priorityDate(item),
-                            compact: compact, emphasized: true)
-                            .smokeRenderedLabel("overview-priority:" + item.entry.body)
-                        if item.id != items.last?.id { rowDivider }
+                    HStack(spacing: 6) {
+                        ForEach([FocusGroup.overdue, .today, .followUp]) { group in
+                            let count = overview.counts[group, default: 0]
+                            if count > 0 {
+                                badge("\(group.title)  \(count)", tint: group == .overdue ? TraceTheme.danger : TraceTheme.muted)
+                            }
+                        }
+                    }
+                    ForEach(attentionItems) { item in
+                        HStack(spacing: 10) {
+                            if item.entry.kind == "action" {
+                                Button("Завершить задачу", systemImage: "square") {
+                                    Task { await complete(item.entry) }
+                                }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .help("Завершить задачу")
+                                .disabled(!canComplete(item.entry))
+                                .smokeRenderedLabel("overview-complete:" + item.entry.body)
+                            }
+                            row(item.entry, badge: item.group.title,
+                                tint: item.group == .overdue ? TraceTheme.danger : TraceTheme.accent,
+                                symbol: item.entry.kind == "action" ? nil : "clock")
+                                .smokeRenderedLabel("overview-priority:" + item.entry.body)
+                        }
+                        if item.id != items.last?.id { Divider() }
                     }
                 }
             }
         }
     }
 
-    private func recent(compact: Bool) -> some View {
-        OverviewPanel(title: "Последние записи", symbol: "tray.full.fill", tint: indigo) {
-            sectionLink("Открыть Входящие") { model.section = .inbox }
-        } content: {
-            switch model.overview.recent {
-            case .loading:
-                loading
-            case .failed(let message):
-                failure(message)
+    private var risks: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heading("Проекты с риском", link: "Портфель", id: "overview-portfolio", action: openPortfolio)
+                .disabled(model.sharedSearchScope == nil)
+            ForEach(overview.risks.prefix(2)) { entry in
+                if let id = entry.projectId, let title = overview.projects[id] {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            Spacer(minLength: 0)
+                            badge("Под риском", tint: TraceTheme.warning)
+                        }
+                        Text(TraceMarkdown.summary(entry.body)).font(.system(size: 11))
+                            .foregroundStyle(TraceTheme.muted).lineLimit(2)
+                        Button("Смотреть запись") { openEntry(EntryDestination(entry)) }
+                            .buttonStyle(.link)
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .tracePanel(padding: 12)
+                }
+            }
+        }
+    }
+
+    private var recent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            heading("Последние записи", link: "Входящие") { model.section = .inbox }
+            Divider()
+            switch overview.recent {
+            case .loading: loading
+            case .failed(let message): failure(message)
             case .ready(let entries):
                 let items = recentEntries(entries)
                 if entries.isEmpty {
-                    emptyState("Пока нет записей", message: model.isDevelopment
-                               ? "Нажмите ⌘N, чтобы создать первую запись."
-                               : "Нажмите ⌘N, чтобы записать мысль, или импортируйте готовые заметки.")
+                    emptyState("Пока нет записей", message: "Нажмите ⌘N, чтобы создать первую запись.")
                         .smokeRenderedLabel("overview-empty-recent")
                 } else if items.isEmpty {
-                    Text("Все последние записи уже в разделе «Важное сегодня».")
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, Self.contentIndent)
+                    Text("Последние записи уже в разделе «Требуют внимания».")
+                        .foregroundStyle(TraceTheme.muted)
                 } else {
                     ForEach(items) { entry in
-                        row(entry, symbol: entry.presentation.symbol, tint: entryTint(entry),
-                            subtitle: recentDate(entry), compact: compact, emphasized: false)
+                        row(entry, badge: nil, tint: TraceTheme.muted, symbol: "doc.text")
                             .smokeRenderedLabel("overview-recent:" + entry.body)
-                        if entry.id != items.last?.id { rowDivider }
                     }
                 }
             }
@@ -260,191 +400,122 @@ struct OverviewView: View {
     }
 
     private func recentEntries(_ entries: [TraceEntry]) -> [TraceEntry] {
-        var seen = Set<UUID>()
-        if case .ready(let priorities) = model.overview.priorities {
-            seen.formUnion(priorities.map(\.id))
-        }
+        var seen = Set(overview.priorities.items.map(\.id))
         return entries.filter { seen.insert($0.id).inserted }
     }
 
-    private func entryTint(_ entry: TraceEntry) -> Color {
-        if !appearsActive || contrast == .increased { return .primary }
-        switch entry.kind {
-        case "waiting", "risk":
-            return coral
-        case "decision", "goal":
-            return scheme == .dark ? Color(red: 0.44, green: 0.86, blue: 0.78)
-                : Color(red: 0.08, green: 0.40, blue: 0.36)
-        default:
-            return indigo
-        }
+    private func canComplete(_ entry: TraceEntry) -> Bool {
+        completing == nil && !overview.refreshing && !model.focus.busy && !model.inbox.busy
+            && model.canSwitchDatabase && OverviewModel.canComplete(
+                entry, in: overview.priorities.items, day: overview.day,
+                scope: model.sharedSearchScope, hasDraft: model.inbox.hasChanges)
     }
 
-    private func row(_ entry: TraceEntry, symbol: String, tint: Color, subtitle: String,
-                     compact: Bool, emphasized: Bool) -> some View {
+    private func complete(_ entry: TraceEntry) async {
+        guard canComplete(entry), let day = overview.day else { return }
+        completing = entry.id
+        completionError = nil
+        defer { completing = nil }
+        await model.focus.toggleDone(entry)
+        guard model.sharedSearchScope == day.scope, overview.day == day else { return }
+        completionError = model.focus.editError
+        refresh()
+    }
+
+    private func row(_ entry: TraceEntry, badge title: String?, tint: Color, symbol: String?) -> some View {
         Button { openEntry(EntryDestination(entry)) } label: {
-            HStack(alignment: .center, spacing: Self.iconGap) {
-                Image(systemName: symbol)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(tint)
-                    .frame(width: Self.iconWidth, height: Self.iconWidth)
-                    .accessibilityHidden(true)
-                if compact {
-                    VStack(alignment: .leading, spacing: 3) {
-                        rowTitle(entry)
-                        rowSubtitle(subtitle, tint: tint, emphasized: emphasized)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    rowTitle(entry)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    rowSubtitle(subtitle, tint: tint, emphasized: emphasized)
-                        .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 10) {
+                if let symbol {
+                    Image(systemName: symbol).frame(width: 16).foregroundStyle(tint).accessibilityHidden(true)
                 }
-                Image(systemName: "chevron.right")
-                    .foregroundStyle(.secondary)
-                    .font(.system(size: 9, weight: .semibold))
-                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(TraceMarkdown.summary(entry.body))
+                        .font(.system(size: title == nil ? 12 : 13, weight: .medium)).lineLimit(2)
+                    Text(context(entry)).font(.system(size: 11))
+                        .foregroundStyle(TraceTheme.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if let title {
+                    badge(title, tint: tint)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(TraceTheme.muted).accessibilityHidden(true)
+                }
             }
-            .padding(.vertical, compact ? 7 : 8)
-            .padding(.trailing, 5)
+            .frame(minHeight: title == nil ? 34 : 43)
             .contentShape(Rectangle())
         }
         .buttonStyle(OverviewHoverStyle(tint: tint))
         .accessibilityElement(children: .combine)
+        .smokeRenderedLabel("layout-overview-row:" + entry.body)
     }
 
-    private func rowTitle(_ entry: TraceEntry) -> some View {
-        Text(TraceMarkdown.summary(entry.body))
-            .lineLimit(2)
-            .font(.body.weight(.medium))
-            .smokeRenderedLabel("layout-overview-row:" + entry.body)
-    }
-
-    private func rowSubtitle(_ subtitle: String, tint: Color, emphasized: Bool) -> some View {
-        Text(subtitle)
-            .font(.callout.weight(emphasized ? .semibold : .regular))
-            .monospacedDigit()
-            .foregroundStyle(emphasized ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func priorityDate(_ item: OverviewPriority) -> String {
-        let raw = item.group == .followUp ? item.entry.followUpAt : item.entry.dueAt
-        guard let date = focusDate(raw) else { return item.group.title }
-        return "\(item.group.title) · \(displayDate(date))"
-    }
-
-    private func recentDate(_ entry: TraceEntry) -> String {
-        let label = entry.presentation.title
-        guard let date = entry.creationDate else { return label }
-        return "\(label) · \(displayDate(date))"
-    }
-
-    private func displayDate(_ date: Date) -> String {
-        var format = Date.FormatStyle.dateTime.day().month(.abbreviated).hour().minute()
-            .locale(Locale(identifier: "ru_RU"))
+    private func context(_ entry: TraceEntry) -> String {
+        let context = overview.context(for: entry)
+        if !context.isEmpty { return context }
+        guard let date = entry.creationDate else { return entry.presentation.title }
+        var format = Date.FormatStyle.dateTime.day().month(.wide).locale(Locale(identifier: "ru_RU"))
         format.timeZone = model.focus.calendarZone
-        return date.formatted(format)
+        return entry.presentation.title + " · " + date.formatted(format)
     }
 
-    fileprivate static let iconWidth = TraceSpacing.iconRail
-    fileprivate static let iconGap = TraceSpacing.inline
-    private static let contentIndent = iconWidth + iconGap
+    private func badge(_ title: String, tint: Color) -> some View {
+        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            .fixedSize()
+    }
 
-    private var rowDivider: some View {
-        Divider()
-            .padding(.leading, Self.contentIndent)
-            .accessibilityHidden(true)
+    @ViewBuilder private var dayThread: some View {
+        if let meeting = overview.recent.items.first(where: { entry in
+            entry.kind == "meeting" && entry.projectId != nil && overview.meetings.items.contains { $0.id == entry.id }
+        }),
+           let projectID = meeting.projectId, let project = overview.projects[projectID],
+           let linked = overview.priorities.items.first(where: { $0.entry.projectId == projectID })?.entry {
+            TraceChoiceRow {
+                Text("Нить дня · " + project).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                Button("Встреча") { openEntry(EntryDestination(meeting)) }
+                Button("Проект") { Task { await model.openLinkedProject(projectID, scope: overview.day?.scope) } }
+                Button("Задача") { openEntry(EntryDestination(linked)) }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: 12))
+        }
     }
 
     private var loading: some View {
-        ProgressView("Загружаем…")
-            .controlSize(.small)
-            .padding(.leading, Self.contentIndent)
+        ProgressView("Загружаем…").controlSize(.small)
     }
 
     private func failure(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             TraceNotice(message: message)
-            Button("Загрузить снова", action: refresh).disabled(model.overview.refreshing)
+            Button("Загрузить снова") { refresh() }.disabled(overview.refreshing)
         }
-        .padding(.leading, Self.contentIndent)
-        .padding(.vertical, 4)
     }
 
     private func emptyState(_ title: String, message: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.body.weight(.medium))
-            Text(message)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(message).foregroundStyle(TraceTheme.muted).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.leading, Self.contentIndent)
-        .padding(.vertical, 4)
-    }
-
-    private func sectionLink(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .accessibilityHidden(true)
-            }
-            .font(.callout.weight(.medium))
-            .foregroundStyle(indigo)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(OverviewHoverStyle(tint: indigo))
-        .fixedSize()
     }
 
     private func unavailable(_ message: String) -> some View {
-        OverviewPanel(title: "Хранилище недоступно", symbol: "externaldrive.badge.exclamationmark", tint: coral) {
-            EmptyView()
-        } content: {
-            WorkspaceConnectionRecovery(model: model, message: message, dataID: "overview-open-data")
-                .padding(.leading, Self.contentIndent)
-        }
-        .frame(maxWidth: 650, alignment: .leading)
+        WorkspaceConnectionRecovery(model: model, message: message, dataID: "overview-open-data")
+            .tracePanel()
+            .frame(maxWidth: 650, alignment: .leading)
     }
 
-    private func refresh() {
-        guard model.canExport, model.section == .overview || model.section == nil else { return }
-        model.overview.show(timeZone: model.focus.calendarZone.identifier)
-    }
-}
-
-private struct OverviewPanel<Action: View, Content: View>: View {
-    let title: String
-    let symbol: String
-    let tint: Color
-    @ViewBuilder let action: () -> Action
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-            HStack(spacing: OverviewView.iconGap) {
-                Image(systemName: symbol)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(tint)
-                    .frame(width: OverviewView.iconWidth, height: OverviewView.iconWidth)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .smokeRenderedLabel("layout-overview-heading:" + title)
-                    .layoutPriority(1)
-                Spacer(minLength: 0)
-                action()
-            }
-            content()
+    private func refresh(reloadSchedule: Bool = false) {
+        guard model.section == .overview || model.section == nil else { return }
+        guard let scope = model.sharedSearchScope else {
+            model.overview.hide()
+            return
         }
-        .tracePanel()
+        let day = OverviewDay(scope: scope, now: Date(), zone: calendarZone,
+                              focusZone: model.focus.calendarZone, entryChange: model.entryChange)
+        model.overview.show(day, reloadSchedule: reloadSchedule)
     }
 }
 

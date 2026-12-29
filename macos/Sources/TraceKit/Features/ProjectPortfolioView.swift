@@ -27,7 +27,7 @@ struct ProjectPortfolioView: View {
             } else if !session.expired {
                 HStack {
                     Text("Портфель проектов")
-                        .font(.title2.bold())
+                        .font(.system(size: 26, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Закрыть") { dismiss() }
@@ -92,7 +92,6 @@ struct ProjectPortfolioView: View {
             .font(.callout.weight(.medium))
             .monospacedDigit()
             .foregroundStyle(.secondary)
-            Divider()
             if rows.isEmpty {
                 Text(portfolio.rows.isEmpty ? "Нет проектов вне архива" : "Нет проектов с такими условиями")
                     .foregroundStyle(.secondary)
@@ -107,11 +106,12 @@ struct ProjectPortfolioView: View {
                                 project(row).id(row.id)
                             }
                         }
-                        .padding(.trailing, TraceSpacing.inline)
+                        .padding(.horizontal, TraceSpacing.panel)
                     }
                     .onChange(of: rows.first?.id) { _, first in
                         if let first { proxy.scrollTo(first, anchor: .top) }
                     }
+                    .traceSurface()
                 }
             }
         }
@@ -128,12 +128,16 @@ struct ProjectPortfolioView: View {
                     Task { await workspace.openLinkedProject(row.id, scope: session.scope) }
                 } label: {
                     HStack(spacing: TraceSpacing.inline) {
+                        DirectoryGlyph(item: .project(row.project), size: 32)
+                        Text(row.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
                         if row.needsAttention {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .accessibilityLabel("Требует внимания")
+                            Text("Требует внимания")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(TraceTheme.warning)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(TraceTheme.warning.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
                         }
-                        Text(row.title).font(.headline).lineLimit(2)
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
@@ -166,7 +170,7 @@ struct ProjectPortfolioView: View {
                 Text("Открыто \(row.tasks.count)")
                     .smokeRenderedLabel("portfolio-open-count:\(id):\(row.tasks.count)")
                 Text("Просрочено \(row.overdue)")
-                    .foregroundStyle(row.overdue > 0 ? Color.red : Color.secondary)
+                    .foregroundStyle(row.overdue > 0 ? TraceTheme.danger : TraceTheme.muted)
                     .smokeRenderedLabel("portfolio-overdue:\(id):\(row.overdue)")
                 if row.unassigned > 0 {
                     Text("Без ответственного \(row.unassigned)")

@@ -10,8 +10,14 @@ import (
 	"io/fs"
 )
 
-//go:embed registry.json 001_init.sql
+//go:embed registry.json 001_init.sql 002_search.sql 003_work_details.sql
 var production embed.FS
+
+//go:embed verify_search.sql
+var VerifySearchSQL string
+
+//go:embed verify_work_details.sql
+var VerifyWorkDetailsSQL string
 
 var ErrRegistry = errors.New("migration registry checksum or sequence mismatch")
 
@@ -22,9 +28,9 @@ type Migration struct {
 	SQL     string `json:"-"`
 }
 
-func Load(testV2 bool) ([]Migration, error) {
+func Load(testV4 bool) ([]Migration, error) {
 	list, err := load(production, "registry.json", 1)
-	if err != nil || !testV2 {
+	if err != nil || !testV4 {
 		return list, err
 	}
 	return appendTest(list)

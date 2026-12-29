@@ -5,7 +5,7 @@ enum MeetingDestination: Equatable {
     case project(TraceProject)
     case prepared(TraceProject, String)
     case date(Date)
-    case slot(Date, SharedSearchScope)
+    case slot(Date, SharedSearchScope, Int)
 }
 
 extension MeetingDraft {
@@ -31,12 +31,24 @@ struct MeetingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: TraceSpacing.section) {
+                if !model.isPrivate {
+                    TracePageHeader(title: "Встречи и договорённости",
+                                    subtitle: "Общие встречи и поручения по собеседникам", eyebrow: "Контекст") {
+                        if let workspace, !workspace.isDevelopment {
+                            Button("Импорт саммари") { workspace.presentDataAction(.summary) }
+                                .traceAction(primary: true)
+                                .disabled(!workspace.canExport || !workspace.canSwitchDatabase)
+                        }
+                    }
+                }
                 meetingActions
-                Divider()
-                agenda
+                if !model.isPrivate, let workspace, model.person == nil, let scope {
+                    MeetingHistoryView(workspace: workspace, scope: scope, openEntry: openEntry)
+                } else {
+                    agenda
+                }
             }
-            .frame(maxWidth: 680, alignment: .leading)
-            .tracePage()
+            .padding(TraceSpacing.section)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .traceSectionBackground()
@@ -69,9 +81,9 @@ struct MeetingView: View {
             let now = calendar.dateComponents([.hour, .minute], from: Date())
             let date = calendar.date(bySettingHour: now.hour ?? 0, minute: now.minute ?? 0, second: 0, of: day)
             openForm(projectMeeting: false, date: date ?? day)
-        case .slot(let date, let origin):
+        case .slot(let date, let origin, let minutes):
             guard origin == scope else { return }
-            openForm(projectMeeting: false, date: date, slotScope: origin)
+            openForm(projectMeeting: false, date: date, slotScope: origin, durationMinutes: minutes)
         }
     }
 
@@ -80,40 +92,53 @@ struct MeetingView: View {
             if model.isPrivate {
                 Text("Повестка 1:1").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             }
-            VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-                Text("Собеседник").font(.headline)
-                Picker("Собеседник", selection: Binding(get: { model.person }, set: { id in
-                    Task { await model.select(id) }
-                })) {
-                    Text("Выберите человека").tag(UUID?.none)
-                    ForEach(model.people) { person in
-                        Text(person.pickerLabel(in: model.people)).tag(Optional(person.id))
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: TraceSpacing.inline) {
+                    personPicker.frame(width: 245)
+                    meetingButtons
                 }
-                .labelsHidden()
-                .accessibilityIdentifier("meeting-person")
-                .smokeRenderedLabel("meeting-person")
-                .disabled(model.busy)
-                if model.peopleCursor != nil {
-                    Button("Ещё люди") { Task { await model.loadPeople(append: true) } }
-                        .disabled(model.busy)
-                }
-            }
-            TraceChoiceRow {
-                if let person = model.people.first(where: { $0.id == model.person }), person.archivedAt == nil {
-                    Button(model.isPrivate ? "Личная встреча…" : "Записать встречу…", systemImage: "plus") {
-                        openForm(projectMeeting: false)
-                    }
-                    .traceAction(primary: true)
-                    .smokeRenderedLabel("meeting-create")
-                }
-                if !model.isPrivate {
-                    Button("Встреча по проекту…", systemImage: "person.3") { openForm(projectMeeting: true) }
-                        .traceAction()
-                        .smokeRenderedLabel("meeting-project-create")
+                VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+                    personPicker
+                    meetingButtons
                 }
             }
             .disabled(model.busy)
+        }
+    }
+
+    private var personPicker: some View {
+        HStack {
+            Picker("Собеседник", selection: Binding(get: { model.person }, set: { id in
+                Task { await model.select(id) }
+            })) {
+                Text(model.isPrivate ? "Выберите человека" : "Все встречи").tag(UUID?.none)
+                ForEach(model.people) { person in
+                    Text(person.pickerLabel(in: model.people)).tag(Optional(person.id))
+                }
+            }
+            .labelsHidden()
+            .accessibilityIdentifier("meeting-person")
+            .smokeRenderedLabel("meeting-person")
+            if model.peopleCursor != nil {
+                Button("Ещё люди") { Task { await model.loadPeople(append: true) } }
+            }
+        }
+    }
+
+    private var meetingButtons: some View {
+        TraceChoiceRow {
+            if let person = model.people.first(where: { $0.id == model.person }), person.archivedAt == nil {
+                Button(model.isPrivate ? "Личная встреча…" : "Записать встречу…", systemImage: "plus") {
+                    openForm(projectMeeting: false)
+                }
+                .traceAction(primary: true)
+                .smokeRenderedLabel("meeting-create")
+            }
+            if !model.isPrivate {
+                Button("Встреча по проекту…", systemImage: "person.3") { openForm(projectMeeting: true) }
+                    .traceAction()
+                    .smokeRenderedLabel("meeting-project-create")
+            }
         }
     }
 
@@ -164,7 +189,8 @@ struct MeetingView: View {
                             .padding(.vertical, 7)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+                        if entry.id != model.groups[group]?.last?.id { Divider() }
                     }
                 }
                 .tracePanel()
@@ -181,10 +207,12 @@ struct MeetingView: View {
     }
 
     private func openForm(projectMeeting: Bool, project: TraceProject? = nil, person: TracePerson? = nil,
-                          date: Date? = nil, body: String = "", slotScope: SharedSearchScope? = nil) {
+                          date: Date? = nil, body: String = "", slotScope: SharedSearchScope? = nil,
+                          durationMinutes: Int? = nil) {
         var draft = MeetingDraft()
         draft.body = body
         draft.dueAt = date
+        draft.durationMinutes = durationMinutes
         draft.isProjectMeeting = projectMeeting
         draft.projectId = project?.id
         model.prepareForm(project: project)
@@ -205,6 +233,8 @@ private struct MeetingEditor: View {
     @Bindable var model: MeetingModel
     let workspace: WorkspaceModel?
     @State private var draft: MeetingDraft
+    @State private var durationText: String
+    @State private var focusBody = true
     @State private var participantsVisible: Bool
     @State private var invitedPerson: TracePerson?
     private let originalProject: UUID?
@@ -220,6 +250,7 @@ private struct MeetingEditor: View {
         self.model = model
         self.workspace = workspace
         _draft = State(initialValue: form.draft)
+        _durationText = State(initialValue: form.draft.durationMinutes.map(String.init) ?? "")
         _participantsVisible = State(initialValue: form.draft.isProjectMeeting)
         _invitedPerson = State(initialValue: form.person)
         originalProject = form.draft.projectId
@@ -232,6 +263,7 @@ private struct MeetingEditor: View {
 
     private var hasDraft: Bool {
         !draft.body.isEmpty || draft.projectId != originalProject || !draft.otherPeople.isEmpty ||
+            draft.meetingType != nil || durationText != (draft.durationMinutes.map(String.init) ?? "") ||
             !draft.actions.isEmpty || draft.dueAt != initialDate ||
             (initialDate != nil && (invitedPerson != nil || draft.isProjectMeeting))
     }
@@ -250,9 +282,19 @@ private struct MeetingEditor: View {
         return scope == slotScope && workspace?.transfer.busy == false && workspace?.importBusy == false
     }
 
+    private var submitted: MeetingDraft {
+        var result = draft
+        result.durationMinutes = Int(durationText)
+        return result
+    }
+
+    private var validDuration: Bool {
+        MeetingTiming.validInput(durationText)
+    }
+
     private var canSave: Bool {
-        !saving && slotAvailable && (initialDate == nil || draft.isProjectMeeting || invitedPerson != nil) &&
-            model.canCreate(draft, invitedPerson: invitedPerson)
+        !saving && slotAvailable && validDuration && (initialDate == nil || draft.isProjectMeeting || invitedPerson != nil) &&
+            model.canCreate(submitted, invitedPerson: invitedPerson)
     }
 
     private var primaryPerson: TracePerson? {
@@ -265,6 +307,7 @@ private struct MeetingEditor: View {
         VStack(alignment: .leading, spacing: 13) {
             Text(model.isPrivate ? "Личная встреча" : draft.isProjectMeeting ? "Встреча по проекту" : "Общая встреча 1:1")
                 .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
             if initialDate == nil, let person = primaryPerson {
                 Text(person.name)
                     .fixedSize(horizontal: false, vertical: true)
@@ -285,8 +328,9 @@ private struct MeetingEditor: View {
                         if let date = Binding($draft.dueAt) { dateAndTime(date) }
                     }
                     if draft.isProjectMeeting { projectPicker }
+                    meetingOptions
                     TraceMarkdownEditor(text: $draft.body, label: initialDate == nil ? "Итоги встречи" : "Тема и заметки", minHeight: 72,
-                                        accessibilityID: "meeting-body")
+                                        focus: $focusBody, accessibilityID: "meeting-body")
                     if initialDate != nil, slotAvailable, let suggestion = model.parser.suggestion {
                         suggestionRow(suggestion)
                     }
@@ -324,7 +368,7 @@ private struct MeetingEditor: View {
                                 }
                                 Spacer()
                                 Button("Убрать действие", systemImage: "minus.circle") {
-                                    if action.body.isEmpty && action.ownerId == nil {
+                                    if action.isEmpty {
                                         removeAction(action.id)
                                     } else {
                                         pendingActionRemoval = action.id
@@ -333,10 +377,13 @@ private struct MeetingEditor: View {
                                 .labelStyle(.iconOnly)
                                 .help("Убрать действие")
                             }
+                            EntryEstimateField(text: $action.estimateText,
+                                               marker: "meeting-action-estimate:" + action.id.uuidString)
                         }
                         .tracePanel()
                     }
                     Button("Добавить действие", systemImage: "plus") { draft.actions.append(MeetingActionDraft()) }
+                        .smokeRenderedLabel("meeting-add-action")
                 }
                 .padding(.trailing, 5)
             }
@@ -349,8 +396,8 @@ private struct MeetingEditor: View {
             if let error = model.formError {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
+            Divider()
             HStack {
-                Spacer()
                 Button("Отмена") {
                     if hasDraft { confirmDiscard = true }
                     else { dismiss() }
@@ -358,10 +405,11 @@ private struct MeetingEditor: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(saving)
                 .smokeRenderedLabel("meeting-cancel")
+                Spacer()
                 Button("Сохранить встречу") {
                     guard canSave else { return }
                     saving = true
-                    let submitted = draft
+                    let submitted = self.submitted
                     let person = invitedPerson
                     Task {
                         if await model.create(submitted, invitedPerson: person) { dismiss() }
@@ -440,6 +488,35 @@ private struct MeetingEditor: View {
         participantsVisible = draft.isProjectMeeting || !draft.otherPeople.isEmpty
     }
 
+    private var meetingOptions: some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            TraceChoiceRow(spacing: TraceSpacing.related) {
+                Picker("Тип встречи", selection: $draft.meetingType) {
+                    Text("Не указан").tag(String?.none)
+                    ForEach(MeetingType.allCases) { type in
+                        Text(type.title).tag(Optional(type.rawValue))
+                    }
+                }
+                .smokeRenderedLabel("meeting-type")
+                HStack(spacing: TraceSpacing.inline) {
+                    Text("Минуты")
+                    TextField("Длительность, мин", text: $durationText, prompt: Text("Не задана"))
+                        .frame(width: 92)
+                        .smokeRenderedLabel("meeting-duration")
+                }
+            }
+            if !validDuration {
+                Text("Введите от 1 до 10 080 минут или оставьте поле пустым.")
+                    .foregroundStyle(TraceTheme.danger)
+                    .smokeRenderedLabel("meeting-duration-invalid")
+            } else if let date = draft.dueAt, let minutes = Int(durationText) {
+                Text(MeetingTiming.label(start: date, minutes: minutes, zone: timeZone))
+                    .foregroundStyle(TraceTheme.muted)
+                    .smokeRenderedLabel("meeting-time-range")
+            }
+        }
+    }
+
     private func dateAndTime(_ date: Binding<Date>) -> some View {
         let selection = Binding(get: { date.wrappedValue }, set: {
             date.wrappedValue = $0
@@ -469,7 +546,7 @@ private struct MeetingEditor: View {
     private func calendarOptions(_ date: Binding<Date>) -> some View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             dateAndTime(date)
-            Picker("Формат", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
+            Picker("Состав", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
                 automatic.editedFormat = true
                 draft.isProjectMeeting = project
                 draft.projectId = nil

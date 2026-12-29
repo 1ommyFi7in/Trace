@@ -51,7 +51,7 @@ def linked_sdk(binary):
 def check_release_sdk(root, sdk):
     release = ROOT / 'build/release'
     info = release / 'Trace.app/Contents/Info.plist'
-    require(info.is_file(), 'Сначала выполните make release')
+    require(info.is_file(), 'Сначала выполните task release')
     version = plistlib.loads(info.read_bytes())['CFBundleShortVersionString']
     archive = release / f'Trace-{version}-{platform.machine()}.zip'
     with zipfile.ZipFile(archive) as package:

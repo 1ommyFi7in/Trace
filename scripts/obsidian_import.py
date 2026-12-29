@@ -117,8 +117,9 @@ def bounded_cluster(cluster):
     # their separate sessions when an external SQL client holds a table lock.
     limited = copy.copy(cluster)
 
-    def compose(command, tty, service, *args, data=None, stdin=None, stdout=None, stderr=None):
-        timeout = 900 if 'trace_cli=1' in args else 600 if args[0] == 'pg_dump' else 15
+    def compose(command, tty, service, *args, data=None, stdin=None, stdout=None, stderr=None, timeout=None):
+        limit = 900 if 'trace_cli=1' in args else 600 if args[0] == 'pg_dump' else 15
+        timeout = limit if timeout is None else min(timeout, limit)
         return run_docker(
             ['docker', 'compose', '--project-name', cluster.project, '-f', str(ROOT / 'infra/compose.yaml'),
              command, tty, '-e', 'PGOPTIONS=-c lock_timeout=5s -c statement_timeout=120s', service, *args],
@@ -298,7 +299,7 @@ def main(argv=None, *, cluster_factory=Cluster, app_scope=None):
         database = cluster.state()['database']
         schema, workspace = cluster.verify_metadata(database, stderr=subprocess.DEVNULL)
         if schema != SCHEMA:
-            raise ImportFailure('Для импорта нужна схема Trace 1.')
+            raise ImportFailure(f'Для импорта нужна схема Trace {SCHEMA}.')
         if app_scope is not None and app_scope != (workspace, database):
             raise ImportFailure('Рабочая база изменилась. Откройте импорт заново.')
         fingerprint_hash = hashlib.sha256(canonical({

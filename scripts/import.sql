@@ -34,7 +34,7 @@ SELECT current_database() = :'trace_database'
        AND current_setting('server_version_num')::integer / 10000 = 17
        AND EXISTS (
            SELECT 1 FROM public.trace_meta
-           WHERE singleton AND product = 'Trace' AND schema_version = 1
+           WHERE singleton AND product = 'Trace' AND schema_version = 3
              AND workspace_id = :'trace_workspace'::uuid
        ) AS context_ok
 \gset
@@ -79,7 +79,8 @@ CREATE TEMP VIEW active_projects AS
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM incoming_people
-               WHERE archived_at IS NOT NULL OR name IS NULL OR btrim(name) = '' OR role IS NULL)
+               WHERE archived_at IS NOT NULL OR name IS NULL OR btrim(name) = '' OR role IS NULL
+                  OR team IS NULL OR char_length(team) > 160)
        OR EXISTS (SELECT 1 FROM incoming_projects p
                   WHERE p.archived_at IS NOT NULL OR p.title IS NULL OR btrim(p.title) = ''
                      OR p.state IS NULL OR p.state NOT IN ('planned','active','paused','done')
@@ -134,10 +135,11 @@ CREATE TEMP VIEW comparisons AS
     UNION ALL
     SELECT 'entries', e.id IS NOT NULL,
            ROW(e.kind,e.body,e.project_id,e.owner_id,e.parent_id,e.private,e.due_at,e.follow_up_at,e.done_at,
-               e.created_at,e.updated_at,e.revision)
+               e.created_at,e.updated_at,e.revision,e.duration_minutes,e.meeting_type)
            IS NOT DISTINCT FROM
            ROW(i.kind,i.body,i.project_id,i.owner_id,i.parent_id,i.private,i.due_at,i.follow_up_at,i.done_at,
-               COALESCE(i.created_at,e.created_at),COALESCE(i.updated_at,i.created_at,e.created_at),1::bigint)
+               COALESCE(i.created_at,e.created_at),COALESCE(i.updated_at,i.created_at,e.created_at),1::bigint,
+               i.duration_minutes,i.meeting_type)
            AND NOT EXISTS (
                 SELECT person_id FROM public.participants WHERE entry_id = i.id
                 EXCEPT SELECT person_id FROM incoming_participants WHERE entry_id = i.id
@@ -183,7 +185,7 @@ INSERT INTO public.projects
 INSERT INTO public.entries
     SELECT id,kind,body,project_id,owner_id,parent_id,private,due_at,follow_up_at,done_at,
            COALESCE(created_at,transaction_timestamp()),
-           COALESCE(updated_at,created_at,transaction_timestamp()),1
+           COALESCE(updated_at,created_at,transaction_timestamp()),1,duration_minutes,meeting_type
     FROM incoming_entries i WHERE NOT EXISTS (SELECT 1 FROM public.entries e WHERE e.id = i.id);
 INSERT INTO public.participants
     SELECT i.* FROM incoming_participants i WHERE NOT EXISTS

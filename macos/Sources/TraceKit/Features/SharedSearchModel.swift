@@ -11,14 +11,45 @@ struct SharedSearchItem: Decodable, Hashable, Sendable {
         let id: UUID
     }
 
+    struct Preview: Decodable, Hashable, Sendable {
+        struct Link: Decodable, Hashable, Sendable {
+            let id: UUID
+            let type: Kind
+            let title: String
+        }
+
+        let text: String
+        let related: [Link]
+    }
+
     let id: UUID
     let type: Kind
     let title: String
     let subtitle: String
     let kind: String?
     let completed: Bool
+    let preview: Preview?
+
+    init(id: UUID, type: Kind, title: String, subtitle: String, kind: String?, completed: Bool,
+         preview: Preview? = nil) {
+        self.id = id
+        self.type = type
+        self.title = title
+        self.subtitle = subtitle
+        self.kind = kind
+        self.completed = completed
+        self.preview = preview
+    }
 
     var key: Key { Key(type: type, id: id) }
+
+    var linkedCards: [Self] {
+        var seen = Set([key])
+        return (preview?.related ?? []).compactMap { link in
+            guard link.type != .entry, seen.insert(Key(type: link.type, id: link.id)).inserted else { return nil }
+            return Self(id: link.id, type: link.type, title: link.title, subtitle: "", kind: nil, completed: false)
+        }
+    }
 }
 
 struct SharedSearchPage: Decodable, Sendable {
@@ -34,11 +65,19 @@ struct SharedSearchScope: Equatable {
 private struct SharedSearchParams: Encodable, Sendable {
     let query: String
     let cursor: String?
+    let preview: Bool?
 }
 
 extension CoreClient {
-    func sharedSearch(_ query: String, cursor: String?) async throws -> SharedSearchPage {
-        try await sharedSearchRequest(SharedSearchParams(query: query, cursor: cursor))
+    func sharedSearch(_ query: String, cursor: String?, preview: Bool) async throws -> SharedSearchPage {
+        let params = SharedSearchParams(query: query, cursor: cursor, preview: preview ? true : nil)
+        do {
+            return try await sharedSearchRequest(params)
+        } catch let problem as CoreProblem where problem.code == "VALIDATION" && preview && cursor == nil {
+            // Older helpers accept the original parameters only. A stale cursor
+            // still follows the normal restart path.
+            return try await sharedSearchRequest(SharedSearchParams(query: query, cursor: nil, preview: nil))
+        }
     }
 }
 
@@ -48,9 +87,10 @@ final class SharedSearchModel {
         let generation: Int
         let query: String
         let cursor: String?
+        let preview: Bool
     }
 
-    private let fetch: @Sendable (String, String?) async throws -> SharedSearchPage
+    private let fetch: @Sendable (String, String?, Bool) async throws -> SharedSearchPage
     private let debounce: Duration
     private var generation = 0
     private var delay: Task<Void, Never>?
@@ -70,12 +110,12 @@ final class SharedSearchModel {
     var queryTooLong: Bool { trimmedQuery.unicodeScalars.count > 160 }
 
     init(client: CoreClient) {
-        self.fetch = { try await client.sharedSearch($0, cursor: $1) }
+        self.fetch = { try await client.sharedSearch($0, cursor: $1, preview: $2) }
         self.debounce = .milliseconds(250)
     }
 
     init(debounce: Duration, fetch: @escaping @Sendable (String, String?) async throws -> SharedSearchPage) {
-        self.fetch = fetch
+        self.fetch = { query, cursor, _ in try await fetch(query, cursor) }
         self.debounce = debounce
     }
 
@@ -96,7 +136,7 @@ final class SharedSearchModel {
         query = value
         invalidate()
         guard accepts(value) else { return }
-        let request = Request(generation: generation, query: trimmedQuery, cursor: nil)
+        let request = Request(generation: generation, query: trimmedQuery, cursor: nil, preview: true)
         let debounce = debounce
         loading = true
         delay = Task { [weak self] in
@@ -113,15 +153,19 @@ final class SharedSearchModel {
 
     func more() {
         guard let nextCursor, !loading else { return }
-        enqueue(Request(generation: generation, query: trimmedQuery,
-                        cursor: nextCursor))
+        enqueuePage(cursor: nextCursor)
     }
 
     func retry() {
         guard !loading, !unsupported, scope != nil else { return }
         guard !trimmedQuery.isEmpty, !queryTooLong else { return }
         if restartOnRetry { invalidate() }
-        enqueue(Request(generation: generation, query: trimmedQuery, cursor: nextCursor))
+        enqueuePage(cursor: nextCursor)
+    }
+
+    private func enqueuePage(cursor: String?) {
+        enqueue(Request(generation: generation, query: trimmedQuery, cursor: cursor,
+                        preview: cursor == nil || items.first?.preview != nil))
     }
 
     private func invalidate() {
@@ -161,7 +205,7 @@ final class SharedSearchModel {
         }
         while request.generation == generation {
             do {
-                let page = try await fetch(request.query, request.cursor)
+                let page = try await fetch(request.query, request.cursor, request.preview)
                 guard request.generation == generation else { return }
                 var seen = Set(items.map(\.key))
                 items += page.items.filter { seen.insert($0.key).inserted }

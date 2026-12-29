@@ -42,7 +42,10 @@ enum TracePaletteCommand: Hashable {
 
     static func matching(_ query: String, canRefresh: Bool) -> [Self] {
         all.filter { command in
-            (canRefresh || command != .refresh) && LocalListFilter.includes(query, values: [command.title])
+            if case .section(let section) = command {
+                return LocalListFilter.includes(query, values: [section.title, section.sidebarTitle])
+            }
+            return (canRefresh || command != .refresh) && LocalListFilter.includes(query, values: [command.title])
         }
     }
 }
@@ -78,11 +81,13 @@ struct TraceCommandPalette: View {
     }
 
     @Bindable var model: WorkspaceModel
+    var availableSize = CGSize(width: 840, height: 560)
     let openResult: (SharedSearchItem) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var commandQuery = ""
     @State private var commandScope: SharedSearchScope?
     @State private var selection = 0
+    @State private var selectedLink: SharedSearchItem.Key?
     @State private var offerSelection = TracePaletteOfferSelection()
     @State private var focusRequest = 0
 
@@ -90,11 +95,11 @@ struct TraceCommandPalette: View {
     private var shared: Bool { model.paletteMode == .shared }
     private var query: Binding<String> {
         shared ? Binding(get: { search.query }, set: { value in
-            if value != search.query { selection = 0 }
+            if value != search.query { resetSelection() }
             search.update(value)
         }) : Binding(get: { commandQuery }, set: { value in
             if value != commandQuery {
-                selection = 0
+                resetSelection()
                 offerSelection.reset()
             }
             if commandQuery.isEmpty { commandScope = search.scope }
@@ -112,6 +117,24 @@ struct TraceCommandPalette: View {
         return rows
     }
 
+    private var source: SharedSearchItem? {
+        guard shared, search.items.indices.contains(selection) else { return nil }
+        return search.items[selection]
+    }
+
+    private var links: [SharedSearchItem] {
+        guard let source else { return [] }
+        let hits = Set(search.items.map(\.key))
+        return source.linkedCards.filter { !hits.contains($0.key) }
+    }
+    private var selectedCard: SharedSearchItem? { links.first { $0.key == selectedLink } }
+    private var split: Bool { availableSize.width >= 760 }
+
+    private func resetSelection() {
+        selection = 0
+        selectedLink = nil
+    }
+
     private static let offerTitle = "Найти эту фразу в общих данных"
     private static let headerInset = TraceSpacing.panel
 
@@ -125,7 +148,7 @@ struct TraceCommandPalette: View {
 
     private func setMode(_ mode: TracePaletteMode, sharedQuery: String? = nil) {
         guard model.paletteMode != mode else { return }
-        selection = 0
+        resetSelection()
         offerSelection.reset()
         search.reset()
         model.paletteMode = mode
@@ -139,29 +162,33 @@ struct TraceCommandPalette: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: TraceSpacing.related) {
+                Text("Поиск по Trace")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
                 Picker("Режим поиска", selection: paletteMode) {
                     ForEach(TracePaletteMode.allCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 270, alignment: .leading)
+                .fixedSize()
                 .accessibilityIdentifier("palette-mode")
-                Spacer()
+                if shared { searchOptions }
                 Button("Закрыть", action: { dismiss() })
                     .traceAction()
                     .help("Закрыть (Esc)")
             }
             .padding(.horizontal, Self.headerInset)
-            .padding(.top, TraceSpacing.related)
-            HStack(spacing: TraceSpacing.related) {
-                TraceGlyph(symbol: shared ? "magnifyingglass" : "command", tint: TraceTheme.accent,
-                           size: TracePaletteRowAppearance.glyphSize)
-                    .frame(height: 34)
+            .padding(.vertical, TraceSpacing.inline)
+            HStack(spacing: TraceSpacing.inline) {
+                Image(systemName: shared ? "magnifyingglass" : "command")
+                    .foregroundStyle(shared ? TraceTheme.accent : TraceTheme.muted)
+                    .accessibilityHidden(true)
                 PaletteSearchField(query: query, placeholder: shared ? "Запись, человек или проект" : "Раздел или действие",
                                    focusRequest: focusRequest, move: move, submit: submit, cancel: { dismiss() })
                     .id(model.paletteMode)
-                    .frame(height: 28)
+                    .frame(height: 30)
                 if !query.wrappedValue.isEmpty {
                     Button("Очистить запрос", systemImage: "xmark.circle.fill") {
                         query.wrappedValue = ""
@@ -174,22 +201,22 @@ struct TraceCommandPalette: View {
                     .smokeRenderedLabel(shared ? "shared-search-clear" : "palette-clear")
                 }
             }
-            .padding(.horizontal, Self.headerInset)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            if shared {
-                Text("Общие записи и активные карточки людей и проектов")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Self.headerInset)
-                    .padding(.bottom, TraceSpacing.inline)
+            .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(TraceTheme.accent)
+                    .allowsHitTesting(false)
             }
-            Divider()
+            .padding(.horizontal, Self.headerInset)
+            .padding(.bottom, TraceSpacing.related)
             if rows.isEmpty {
                 emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                results
+                resultArea
             }
-            Divider()
+            Divider().padding(.horizontal, Self.headerInset)
             HStack(spacing: TraceSpacing.section) {
                 if !rows.isEmpty {
                     Text("↑ ↓  Выбрать")
@@ -198,15 +225,29 @@ struct TraceCommandPalette: View {
                     Text(offerSelection.isSelected ? "↩  Найти" : "↓  Выбрать действие")
                 }
                 Spacer()
-                Text("Esc  Закрыть")
+                if let card = selectedCard ?? source {
+                    if card.type == .entry, let project = card.linkedCards.first(where: { $0.type == .project }) {
+                        Button("Перейти в проекты", systemImage: "arrow.right") { open(project) }
+                            .traceAction()
+                            .smokeRenderedLabel("shared-search-go-project:" + project.id.uuidString)
+                    }
+                    if !split {
+                        Button(card.openTitle, systemImage: "arrow.right") { open(card) }
+                            .traceAction()
+                            .smokeRenderedLabel("shared-search-open:" + card.marker)
+                    }
+                } else {
+                    Text("Esc  Закрыть")
+                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            .padding(TraceSpacing.related)
-            .accessibilityHidden(true)
+            .padding(.horizontal, Self.headerInset)
+            .padding(.vertical, TraceSpacing.inline)
         }
-        .frame(width: shared ? 540 : 450, height: shared ? 420 : 335)
-        .traceSectionBackground()
+        .frame(width: shared ? (split ? 752 : 610) : 540,
+               height: min(shared ? 448 : 345, max(320, availableSize.height - 18)))
+        .background(TraceTheme.paper)
         .smokeRenderedLabel(shared ? "shared-search" : "command-palette")
         .smokeRenderedLabel((shared ? "shared-search-query:" : "palette-query:") + query.wrappedValue)
         .onChange(of: canOfferSharedSearch) { _, _ in offerSelection.reset() }
@@ -217,16 +258,76 @@ struct TraceCommandPalette: View {
             }
             offerSelection.reset()
         }
-        .onChange(of: rows) { _, value in selection = min(selection, max(0, value.count - 1)) }
+        .onChange(of: rows) { _, value in
+            selection = min(selection, max(0, value.count - 1))
+            if selectedCard == nil { selectedLink = nil }
+        }
         .onExitCommand { dismiss() }
+    }
+
+    private var searchOptions: some View {
+        Menu {
+            ForEach(SharedSearchFilter.allCases, id: \.self) { filter in
+                Button(filter.label) {
+                    query.wrappedValue = filter.applying(to: search.query)
+                    focusRequest += 1
+                }
+            }
+        } label: {
+            Label(SharedSearchFilter.leading(in: search.query).label, systemImage: "line.3.horizontal.decrease")
+        }
+        .fixedSize()
+        .help("Ограничить поиск по типу")
+        .accessibilityIdentifier("search-type")
+    }
+
+    @ViewBuilder private var resultArea: some View {
+        // Keep the list and its scroll position when the selection reaches
+        // “More” or “Retry”. Those rows have no preview of their own.
+        if shared && !search.items.isEmpty {
+            if split {
+                HStack(spacing: TraceSpacing.related) {
+                    results
+                    if let source { preview(source).frame(width: 300) }
+                }
+                .padding(.horizontal, Self.headerInset)
+            } else {
+                VStack(spacing: TraceSpacing.inline) {
+                    results
+                    if let source { preview(source).frame(height: availableSize.height < 440 ? 100 : 112) }
+                }
+                .padding(.horizontal, Self.headerInset)
+            }
+        } else {
+            results.padding(.horizontal, Self.headerInset)
+        }
+    }
+
+    private func preview(_ source: SharedSearchItem) -> some View {
+        SharedSearchPreview(source: source, selected: selectedCard, compact: !split,
+                            select: selectLink, open: open)
+            .padding(.bottom, TraceSpacing.inline)
     }
 
     private var results: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 3) {
+                    if shared && !search.items.isEmpty {
+                        groupTitle(search.items.count == 1 && search.items[0].type == .entry ? "Найденная запись" : "Результаты")
+                    }
                     ForEach(Array(rows.enumerated()), id: \.element) { index, row in
-                        rowView(row, selected: index == selection).id(row)
+                        rowView(row, index: index).id(row)
+                        if index == selection && !links.isEmpty {
+                            groupTitle("Связанные сущности")
+                            ForEach(links, id: \.key) { card in
+                                let active = card.key == selectedLink
+                                searchRow(card, selected: active, related: true) { selectLink(card) }
+                                    .smokeRenderedLabel("shared-search-related:" + card.marker)
+                                    .smokeRenderedLabel(active ? "shared-search-related-selected:" + card.marker : nil)
+                                    .id(card.key)
+                            }
+                        }
                     }
                     if shared && search.loading {
                         ProgressView("Загрузка результатов…").controlSize(.small).padding(8)
@@ -240,10 +341,27 @@ struct TraceCommandPalette: View {
             .onChange(of: selection) { _, index in
                 if rows.indices.contains(index) { proxy.scrollTo(rows[index]) }
             }
+            .onChange(of: rows) { previous, current in
+                guard !previous.isEmpty, selection > 0, current.indices.contains(selection) else { return }
+                proxy.scrollTo(current[selection])
+            }
+            .onChange(of: selectedLink) { _, key in
+                if let key { proxy.scrollTo(key) }
+                else if rows.indices.contains(selection) { proxy.scrollTo(rows[selection]) }
+            }
             .onChange(of: query.wrappedValue) { _, _ in
                 if let first = rows.first { proxy.scrollTo(first) }
             }
         }
+    }
+
+    private func groupTitle(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(TraceTheme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 5)
+            .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -278,8 +396,21 @@ struct TraceCommandPalette: View {
         } else if search.queryTooLong {
             ContentUnavailableView("Слишком длинный запрос", systemImage: "text.magnifyingglass",
                                    description: Text("Сократите запрос до 160 символов."))
-        } else if search.trimmedQuery.isEmpty {
-            ContentUnavailableView("Введите фразу для поиска", systemImage: "magnifyingglass")
+        } else if SharedSearchFilter.removingLeadingFilter(search.query).isEmpty {
+            VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                Text("Что можно найти").font(.headline)
+                Text("Имена и роли людей, проекты, ключи Jira и текст общих записей.")
+                    .foregroundStyle(TraceTheme.muted)
+                Text("тип:встреча \"запуск проекта\" -черновик")
+                    .font(.system(.body, design: .monospaced))
+                    .foregroundStyle(TraceTheme.accent)
+                    .textSelection(.enabled)
+                Text("Можно менять порядок слов и искать по словоформам на русском и английском.")
+                    .font(.callout)
+                    .foregroundStyle(TraceTheme.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Self.headerInset)
         } else {
             ContentUnavailableView("Ничего не найдено", systemImage: "magnifyingglass",
                                    description: Text("Измените запрос или проверьте написание."))
@@ -287,7 +418,8 @@ struct TraceCommandPalette: View {
         }
     }
 
-    @ViewBuilder private func rowView(_ row: Row, selected: Bool) -> some View {
+    @ViewBuilder private func rowView(_ row: Row, index: Int) -> some View {
+        let selected = index == selection && selectedCard == nil
         switch row {
         case .command(let command):
             paletteRow(row, title: command.title, symbol: command.symbol, tint: command.tint,
@@ -295,12 +427,12 @@ struct TraceCommandPalette: View {
                 .smokeRenderedLabel("palette-row:" + command.title)
                 .smokeRenderedLabel(selected ? "palette-selected:" + command.title : "")
         case .result(let item):
-            let style = item.style
             let id = item.id.uuidString
-            paletteRow(row, title: item.title, symbol: style.symbol, tint: style.tint,
-                       context: item.context,
-                       displayTitle: Text(SharedSearchSnippet(item.title, query: search.trimmedQuery).styled(font: .body)),
-                       displayContext: Text(item.styledContext(query: search.trimmedQuery)), selected: selected)
+            searchRow(item, selected: selected, related: false) {
+                selection = index
+                selectedLink = nil
+                focusRequest += 1
+            }
                 .accessibilityIdentifier("shared-search-row:" + id)
                 .smokeRenderedLabel("shared-search-row:" + id)
                 .smokeRenderedLabel("shared-search-type:" + id + ":" + item.type.rawValue)
@@ -315,18 +447,47 @@ struct TraceCommandPalette: View {
         }
     }
 
+    private func searchRow(_ item: SharedSearchItem, selected: Bool, related: Bool,
+                           action: @escaping () -> Void) -> some View {
+        let style = item.style
+        let query = search.trimmedQuery
+        let emphasis: Color = selected ? .white : .primary
+        let title = Text(SharedSearchSnippet(item.title, query: query).styled(font: .body, emphasis: emphasis))
+        let context = related ? Text(item.typeLabel) : Text(item.styledContext(query: query, emphasis: emphasis))
+        return Button(action: action) {
+            TracePaletteRowAppearance(title: title, context: context, symbol: style.symbol, tint: style.tint,
+                                      multiline: true, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.title + ", " + item.context)
+        .accessibilityHint("Показать предпросмотр")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier("shared-search-item:" + item.marker)
+    }
+
     private func paletteRow(_ row: Row, title: String, symbol: String, tint: Color,
-                            context: String? = nil, shortcut: String? = nil,
-                            displayTitle: Text? = nil, displayContext: Text? = nil, selected: Bool) -> some View {
+                            context: String? = nil, shortcut: String? = nil, selected: Bool) -> some View {
         Button { run(row) } label: {
-            TracePaletteRowAppearance(title: displayTitle ?? Text(verbatim: title),
-                                      context: context.map { displayContext ?? Text(verbatim: $0) },
+            TracePaletteRowAppearance(title: Text(verbatim: title),
+                                      context: context.map { Text(verbatim: $0) },
                                       symbol: symbol, tint: tint, shortcut: shortcut,
                                       multiline: shared, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(context.map { title + ", " + $0 } ?? title)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func selectLink(_ card: SharedSearchItem) {
+        guard source?.linkedCards.contains(card) == true else { return }
+        if let index = search.items.firstIndex(where: { $0.key == card.key }) {
+            selection = index
+            selectedLink = nil
+        } else {
+            selectedLink = card.key
+        }
+        focusRequest += 1
+        announce(card.title + ", " + card.typeLabel)
     }
 
     private func move(_ delta: Int) {
@@ -336,10 +497,27 @@ struct TraceCommandPalette: View {
             if offerSelection.isSelected { announce(Self.offerTitle) }
             return
         }
+        let cards = links
+        let index = cards.firstIndex { $0.key == selectedLink } ?? -1
+        if cards.indices.contains(index + delta) {
+            selectedLink = cards[index + delta].key
+            announce(cards[index + delta].title + ", " + cards[index + delta].typeLabel)
+            return
+        }
+        if index == 0 && delta < 0 {
+            selectedLink = nil
+            announce(announcement(rows[selection]))
+            return
+        }
         let next = max(0, min(selection + delta, rows.count - 1))
         guard selection != next, rows.indices.contains(next) else { return }
         selection = next
-        announce(announcement(rows[next]))
+        selectedLink = delta < 0 ? links.last?.key : nil
+        if let selectedCard {
+            announce(selectedCard.title + ", " + selectedCard.typeLabel)
+        } else {
+            announce(announcement(rows[next]))
+        }
     }
 
     private func announce(_ text: String) {
@@ -362,9 +540,17 @@ struct TraceCommandPalette: View {
     private func submit() {
         if offerSelection.allowsSubmit(available: canOfferSharedSearch) {
             searchCommandPhrase()
+        } else if let selectedCard {
+            open(selectedCard)
         } else if rows.indices.contains(selection) {
             run(rows[selection])
         }
+    }
+
+    private func open(_ item: SharedSearchItem) {
+        guard search.items.contains(item) || source?.linkedCards.contains(item) == true else { return }
+        openResult(item)
+        dismiss()
     }
 
     private func run(_ row: Row) {
@@ -376,9 +562,7 @@ struct TraceCommandPalette: View {
             search.retry()
             focusRequest += 1
         case .result(let item):
-            guard search.items.contains(item) else { return }
-            openResult(item)
-            dismiss()
+            open(item)
         case .command(let command):
             dismiss()
             switch command {
@@ -403,16 +587,22 @@ struct TracePaletteRowAppearance: View {
 
     @State private var hovered = false
 
+    private var highlighted: Bool { selected && multiline }
+
     var body: some View {
         HStack(alignment: .center, spacing: TraceSpacing.related) {
-            TraceGlyph(symbol: symbol, tint: tint, size: Self.glyphSize)
+            TraceGlyph(symbol: symbol, tint: highlighted ? .white : tint, size: Self.glyphSize)
             VStack(alignment: .leading, spacing: 3) {
-                title.font(.body).lineLimit(multiline ? 2 : 1)
+                title.font(.body.weight(multiline ? .medium : .regular)).lineLimit(multiline ? 2 : 1)
                 if let context {
-                    context.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    context.font(.caption).foregroundStyle(highlighted ? Color.white : .secondary).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if highlighted {
+                Image(systemName: "return")
+                    .accessibilityHidden(true)
+            }
             if let shortcut {
                 Text(shortcut)
                     .font(.caption.monospaced())
@@ -422,13 +612,19 @@ struct TracePaletteRowAppearance: View {
         }
         .padding(.horizontal, TraceSpacing.inline)
         .padding(.vertical, multiline ? 6 : 3)
-        .traceSelection(selected: selected, hovered: hovered)
+        .foregroundStyle(highlighted ? Color.white : .primary)
+        .background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: TraceRadius.row).fill(TraceTheme.primary)
+            }
+        }
+        .traceSelection(selected: selected && !highlighted, hovered: hovered && !highlighted)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
     }
 }
 
-private extension SharedSearchItem {
+extension SharedSearchItem {
     var style: (title: String, symbol: String, tint: Color) {
         switch type {
         case .person: ("Человек", "person.crop.circle", TraceTheme.tint(for: .people))
@@ -437,18 +633,21 @@ private extension SharedSearchItem {
         }
     }
 
-    private var typeLabel: String { type == .entry ? "Запись · " + style.title : style.title }
+    var typeLabel: String { type == .entry ? "Запись · " + style.title : style.title }
     private var completion: String { type == .entry && completed ? "Завершено" : "" }
 
     var context: String {
         [typeLabel, subtitle, completion].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    func styledContext(query: String) -> AttributedString {
+    func styledContext(query: String, emphasis: Color) -> AttributedString {
         var text = AttributedString(typeLabel)
+        if type == .entry, let project = linkedCards.first(where: { $0.type == .project }) {
+            text.append(AttributedString(" · " + project.title))
+        }
         if !subtitle.isEmpty {
             text.append(AttributedString(" · "))
-            text.append(SharedSearchSnippet(subtitle, query: query).styled(font: .caption))
+            text.append(SharedSearchSnippet(subtitle, query: query).styled(font: .caption, emphasis: emphasis))
         }
         if !completion.isEmpty {
             text.append(AttributedString(" · " + completion))
@@ -458,11 +657,11 @@ private extension SharedSearchItem {
 }
 
 extension SharedSearchSnippet {
-    func styled(font: Font) -> AttributedString {
+    func styled(font: Font, emphasis color: Color = .primary) -> AttributedString {
         var result = AttributedString(before)
         var emphasis = AttributedString(match)
         emphasis.font = font.weight(.semibold)
-        emphasis.foregroundColor = .primary
+        emphasis.foregroundColor = color
         result.append(emphasis)
         result.append(AttributedString(after))
         return result
@@ -481,14 +680,15 @@ private struct PaletteSearchField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Field {
         let field = Field()
-        field.font = .systemFont(ofSize: NSFont.systemFontSize + 2)
+        field.font = .systemFont(ofSize: 22)
         field.placeholderString = placeholder
         field.setAccessibilityLabel(placeholder)
         field.isEditable = true
         field.isSelectable = true
-        field.isBezeled = true
-        field.bezelStyle = .roundedBezel
-        field.drawsBackground = true
+        field.isBezeled = false
+        field.cell?.usesSingleLineMode = true
+        field.cell?.lineBreakMode = .byClipping
+        field.drawsBackground = false
         field.controlSize = .large
         field.delegate = context.coordinator
         return field

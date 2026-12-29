@@ -57,13 +57,13 @@ func Resolve(name string) (Profile, error) {
 	}
 	profile := Profile{Name: name, Home: path, Port: uint16(port), Project: project, DockerPath: testDocker}
 	switch os.Getenv("TRACE_TEST_SCHEMA") {
-	case "", "1":
-	case "2":
-		profile.TestSchemaV2 = true
+	case "", "3":
+	case "4":
+		profile.TestSchemaV4 = true
 	default:
 		return Profile{}, ErrProfile
 	}
-	profile.TestMigrationFail = profile.TestSchemaV2 && os.Getenv("TRACE_TEST_MIGRATION_FAIL") == "1"
+	profile.TestMigrationFail = profile.TestSchemaV4 && os.Getenv("TRACE_TEST_MIGRATION_FAIL") == "1"
 	profile.TestAutoFail = os.Getenv("TRACE_TEST_AUTO_FAIL") == "1"
 
 	if os.Getenv("TRACE_TEST_CLOCK_FILE") == "1" {

@@ -247,7 +247,7 @@ final class ReminderTests: XCTestCase {
             "entry.json": entry,
             "page1.json": #"{"items":[\#(entryJSON(privateID, isPrivate: true))],"nextCursor":"next"}"#,
             "page2.json": #"{"items":[\#(entry),\#(entryJSON(completedID, completed: true))]}"#,
-            "health.json": #"{"connected":true,"profile":"test","database":"\#(database)","schema":1,"workspace":"\#(workspace)"}"#,
+            "health.json": #"{"connected":true,"profile":"test","database":"\#(database)","schema":3,"workspace":"\#(workspace)"}"#,
         ]
         for (name, data) in files {
             try data.replacingOccurrences(of: "\n", with: "").write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)

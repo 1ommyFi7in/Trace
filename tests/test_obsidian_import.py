@@ -2,6 +2,7 @@
 """Regression for an unresponsive Docker process during an import."""
 
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -13,6 +14,18 @@ import obsidian_import
 
 
 class ImportTransportTest(unittest.TestCase):
+    def test_cluster_sql_keeps_import_timeouts(self):
+        with tempfile.TemporaryDirectory() as root:
+            cluster = obsidian_import.bounded_cluster(obsidian_import.Cluster("test", root))
+            with patch.object(obsidian_import, "run_docker", return_value=b"t\n") as docker:
+                self.assertEqual(cluster.sql("SELECT true;"), "t")
+                cluster.sql("SELECT true;", timeout=900)
+                cluster.sql("SELECT true;", timeout=5)
+                cluster.compose("exec", "-T", "db", "pg_dump")
+                cluster.compose("exec", "-T", "db", "psql", "-v", "trace_cli=1")
+                self.assertEqual([call.kwargs["timeout"] for call in docker.call_args_list],
+                                 [15, 15, 5, 600, 900])
+
     def test_total_timeout_closes_inherited_pipes(self):
         cluster = obsidian_import.bounded_cluster(SimpleNamespace(
             project="trace_test_deadbeef",

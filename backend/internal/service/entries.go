@@ -147,6 +147,7 @@ func readPrivate(params fields) (bool, bool) {
 }
 
 func applyPatch(input store.EntryFields, patch fields) (store.EntryFields, error) {
+	originalKind := input.Kind
 	wasPersonalGoal := input.Private && input.Kind == "goal"
 	for name, raw := range patch {
 		var ok bool
@@ -175,6 +176,14 @@ func applyPatch(input store.EntryFields, patch fields) (store.EntryFields, error
 			input.FollowUpAt, ok = nullableTime(raw)
 		case "participants":
 			input.Participants, ok = participantIDs(raw)
+		case "durationMinutes":
+			input.DurationMinutes = nil
+			ok = json.Unmarshal(raw, &input.DurationMinutes) == nil &&
+				(input.DurationMinutes == nil || (*input.DurationMinutes >= 1 && *input.DurationMinutes <= 10080))
+		case "meetingType":
+			input.MeetingType = nil
+			ok = json.Unmarshal(raw, &input.MeetingType) == nil &&
+				(input.MeetingType == nil || slices.Contains([]string{"oneOnOne", "project", "retro", "planning"}, *input.MeetingType))
 		case "goalResult":
 			input.GoalResult, ok = goalResultField(raw)
 		}
@@ -186,6 +195,22 @@ func applyPatch(input store.EntryFields, patch fields) (store.EntryFields, error
 		!validKind(input.Kind) || (input.Kind == "waiting" && input.OwnerID == nil) ||
 		((input.Kind == "feedback" || input.Kind == "goal") && !input.Private) {
 		return store.EntryFields{}, store.ErrEntryInvalid
+	}
+	// Only retain a duration across edits with the same meaning. A meeting
+	// length is not an effort estimate when converting it into a task.
+	if input.Kind != "meeting" {
+		if patch["meetingType"] != nil && input.MeetingType != nil {
+			return store.EntryFields{}, store.ErrEntryInvalid
+		}
+		input.MeetingType = nil
+	}
+	if input.Kind != "meeting" && input.Kind != "action" && input.Kind != "waiting" {
+		if patch["durationMinutes"] != nil && input.DurationMinutes != nil {
+			return store.EntryFields{}, store.ErrEntryInvalid
+		}
+		input.DurationMinutes = nil
+	} else if (originalKind == "meeting") != (input.Kind == "meeting") && patch["durationMinutes"] == nil {
+		input.DurationMinutes = nil
 	}
 	personalGoal := input.Private && input.Kind == "goal"
 	if !personalGoal && (input.GoalResult != nil || (patch["goalResult"] != nil && !wasPersonalGoal)) {
@@ -317,6 +342,18 @@ func parseList(params fields) (store.EntryFilter, *store.EntryCursor, int, error
 func parseEntryFilter(filter *store.EntryFilter, params fields) bool {
 	for name, raw := range params {
 		switch name {
+		case "inboxGroup":
+			value, ok := stringField(raw)
+			if !ok || (value != "unassigned" && value != "attachments") {
+				return false
+			}
+			filter.InboxGroup = value
+		case "meetingItems":
+			value, ok := stringField(raw)
+			if !ok || (value != "agreements" && value != "decisions") {
+				return false
+			}
+			filter.MeetingItems = value
 		case "kind":
 			kind, ok := stringField(raw)
 			if !ok || !validKind(kind) {

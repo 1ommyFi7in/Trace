@@ -3,6 +3,45 @@ import XCTest
 @testable import TraceKit
 
 final class QuickEntryTests: XCTestCase {
+    func testEstimateRequiresAppliedTaskAndClearsWithKind() throws {
+        var draft = CaptureDraft(body: "Проверить")
+        XCTAssertFalse(draft.supportsEstimate)
+        draft.selection = EntrySelection(kind: "action", project: nil, people: [], owner: nil, dueAt: nil)
+        XCTAssertTrue(draft.supportsEstimate)
+        draft.estimateText = "10081"
+        XCTAssertFalse(draft.isValid)
+        draft.estimateText = "35"
+        XCTAssertTrue(draft.isValid)
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.creation(id: UUID())))
+        XCTAssertEqual((payload as? [String: Any])?["durationMinutes"] as? Int, 35)
+        draft.selection?.kind = "inbox"
+        XCTAssertTrue(draft.estimateText.isEmpty)
+        XCTAssertNil(draft.creation(id: UUID()).durationMinutes)
+        draft.selection?.kind = "waiting"
+        XCTAssertTrue(draft.supportsEstimate)
+        draft.estimateText = "45"
+        draft.selection = nil
+        XCTAssertTrue(draft.estimateText.isEmpty)
+        XCTAssertNil(draft.creation(id: UUID()).durationMinutes)
+    }
+
+    @MainActor
+    func testUnconfirmedWriteWithDifferentEstimateKeepsDraft() async {
+        let api = CaptureFixture(.differentEstimate)
+        let model = QuickEntryModel(api: api)
+        model.draft.body = "Проверить"
+        model.draft.selection = EntrySelection(kind: "action", project: nil, people: [], owner: nil, dueAt: nil)
+        model.draft.estimateText = "30"
+        _ = await model.save()
+        XCTAssertTrue(model.awaitingConfirmation)
+        let result = await model.save()
+        XCTAssertNil(result)
+        XCTAssertEqual(model.draft.estimateText, "30")
+        XCTAssertNotNil(model.error)
+        let writes = await api.writes
+        XCTAssertEqual(writes.count, 1)
+    }
+
     @MainActor
     func testTemplateScopeSurvivesBackupAndReconnectUntilDatabaseChanges() async {
         let script = #"""
@@ -13,7 +52,7 @@ final class QuickEntryTests: XCTestCase {
             case "$method" in
                 hello) data='{"protocol":1,"profile":"dev","build":"test"}' ;;
                 health)
-                    data='{"connected":true,"schema":1,"workspace":"00000000-0000-4000-8000-000000000001","profile":"dev","database":"'"$database"'"}'
+                    data='{"connected":true,"schema":3,"workspace":"00000000-0000-4000-8000-000000000001","profile":"dev","database":"'"$database"'"}'
                     database=second
                     ;;
                 backup.auto) data='{"created":false,"count":0,"lastSuccess":null}' ;;
@@ -174,7 +213,7 @@ final class QuickEntryTests: XCTestCase {
 }
 
 private actor CaptureFixture: CaptureAPI {
-    enum Outcome { case success, committed, notCommitted, different }
+    enum Outcome { case success, committed, notCommitted, different, differentEstimate }
     let outcome: Outcome
     private(set) var writes = [UUID]()
     private(set) var reads = [UUID]()
@@ -200,11 +239,13 @@ private actor CaptureFixture: CaptureAPI {
             ))
         }
         let body = outcome == .different ? "Другая запись" : (firstDraft?.canonicalBody ?? "")
-        let data = try JSONSerialization.data(withJSONObject: [
-            "id": id.uuidString, "body": body, "kind": "inbox", "private": isPrivate,
+        var row: [String: Any] = [
+            "id": id.uuidString, "body": body, "kind": firstDraft?.selection?.kind ?? "inbox", "private": isPrivate,
             "participants": [], "createdAt": "2027-01-02T03:04:05Z", "updatedAt": "2027-01-02T03:04:05Z",
             "revision": 1,
-        ])
+        ]
+        if outcome == .differentEstimate { row["durationMinutes"] = 45 }
+        let data = try JSONSerialization.data(withJSONObject: row)
         return try JSONDecoder().decode(TraceEntry.self, from: data)
     }
 }

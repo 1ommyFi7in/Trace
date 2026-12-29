@@ -35,6 +35,31 @@ private final class SmokeReminderCenter: ReminderCenter {
 }
 
 @MainActor
+private final class SmokeKeyboard {
+    private var dispatched: NSEvent?
+
+    func install() -> Any? {
+        NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            // Only the exact event sent by the harness may reach the editor.
+            // Never inspect or retain the contents of incoming keyboard events.
+            if event === self?.dispatched { return event }
+            if event.keyCode == 12,
+               event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command {
+                return event // Leave Command-Q available to terminate the smoke app.
+            }
+            return nil
+        }
+    }
+
+    func send(_ event: NSEvent) {
+        let previous = dispatched
+        dispatched = event
+        defer { dispatched = previous }
+        NSApp.sendEvent(event)
+    }
+}
+
+@MainActor
 struct ReleaseSmokeHarness {
     private struct Fixture: Decodable {
         let phase: String
@@ -48,6 +73,7 @@ struct ReleaseSmokeHarness {
     private let fixture: Fixture
     let environment: [String: String]
     private let recordedReminders = SmokeReminderCenter()
+    private let keyboard = SmokeKeyboard()
     var reminderCenter: (any ReminderCenter)? { recordedReminders }
     var reminderNow: @MainActor () -> Date {
         if fixture.phase == "reminders" { return { recordedReminders.clock } }
@@ -111,11 +137,14 @@ struct ReleaseSmokeHarness {
     }
 
     func run(model: WorkspaceModel) async {
+        let monitor = keyboard.install()
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         let pid = ProcessInfo.processInfo.processIdentifier
         try? String(pid).write(to: root.appendingPathComponent("ui-pid"), atomically: true, encoding: .utf8)
         let result: [String: Any]
         do {
-            if ["macos-layout", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools"].contains(fixture.phase),
+            guard monitor != nil else { throw ReleaseSmokeModel.Failure.check("smoke_keyboard_monitor") }
+            if ["macos-layout", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase),
                let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                session["CGSSessionScreenIsLocked"] as? Bool == true {
                 throw ReleaseSmokeModel.Failure.check("macos_session_screen_locked")
@@ -132,6 +161,20 @@ struct ReleaseSmokeHarness {
                 _ = try await wait("patch20_no_database") { model.healthProblem?.code == "DB_UNAVAILABLE" ? true : nil }
                 try await press("overview-open-data", window: window)
                 try await press("Запустить локальную базу", window: window)
+            }
+            if fixture.phase == "schema-upgrade" {
+                _ = try await wait("upgrade_required") {
+                    model.healthProblem?.code == "DB_UPGRADE_REQUIRED" ? true : nil
+                }
+                try await planningClick("overview-open-data", window: window)
+                try await see("Обновить базу", in: window)
+                try await capture(window, name: "upgrade-prompt")
+                try await planningClick("Обновить базу", window: window)
+                let deadline = ContinuousClock.now + .seconds(60)
+                while ContinuousClock.now < deadline {
+                    if case .connected = model.connection { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
             }
             let _ = try await wait("test_connection") {
                 if case .connected = model.connection { return true }
@@ -151,10 +194,26 @@ struct ReleaseSmokeHarness {
             }
             let files = URL(fileURLWithPath: fixture.files)
             let snapshot: [String: String]
-            if fixture.phase == "layout" {
-                snapshot = try await layout(model: model, window: window, files: files, observe: observe)
+            if fixture.phase == "schema-upgrade" {
+                guard case .connected(let health) = model.connection, health.schema == 3 else {
+                    throw ReleaseSmokeModel.Failure.check("upgrade_reconnect")
+                }
+                try await capture(window, name: "upgrade-connected")
+                snapshot = ["schema": "1→3", "action": "backup+upgrade+reconnect"]
+            } else if fixture.phase == "layout" {
+                do {
+                    snapshot = try await layout(model: model, window: window, files: files, observe: observe)
+                } catch {
+                    try? await capture(window, name: "failed-layout")
+                    throw error
+                }
             } else if fixture.phase == "usability" {
-                snapshot = try await usability(model: model, window: window, files: files, observe: observe)
+                do {
+                    snapshot = try await usability(model: model, window: window, files: files, observe: observe)
+                } catch {
+                    try? await capture(window, name: "failed-usability")
+                    throw error
+                }
             } else if fixture.phase == "macos-layout" {
                 do {
                     snapshot = try await macOSLayout(model: model, window: window, files: files, observe: observe)
@@ -208,9 +267,13 @@ struct ReleaseSmokeHarness {
                     )
                     throw error
                 }
-            } else if ["work-tools", "planning-tools"].contains(fixture.phase) {
+            } else if ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase) {
                 do {
-                    if fixture.phase == "planning-tools" {
+                    if fixture.phase == "glass-workspace" {
+                        snapshot = try await glassWorkspace(model: model, window: window)
+                    } else if fixture.phase == "daily-workspace" {
+                        snapshot = try await dailyWorkspace(model: model, window: window)
+                    } else if fixture.phase == "planning-tools" {
                         snapshot = try await planningTools(model: model, window: window)
                     } else {
                         snapshot = try await workTools(model: model, window: window, files: files)
@@ -289,7 +352,13 @@ struct ReleaseSmokeHarness {
                 snapshot = try await ReleaseSmokeModel.run(fixture.phase, model: model, files: files, observe: observe)
             }
             guard let helper = await model.childIdentifier() else { throw ReleaseSmokeModel.Failure.check("helper_pid") }
-            result = ["ok": true, "profile": "test", "helperPID": helper, "snapshot": snapshot]
+            var report: [String: Any] = ["ok": true, "profile": "test", "helperPID": helper, "snapshot": snapshot]
+            if fixture.phase == "glass-workspace" {
+                report["phase"] = fixture.phase
+                report["sections"] = Int(snapshot["sections"] ?? "")
+                report["checks"] = Int(snapshot["checks"] ?? "")
+            }
+            result = report
         } catch ReleaseSmokeModel.Failure.check(let step) {
             result = ["ok": false, "check": step]
         } catch {
@@ -303,17 +372,17 @@ struct ReleaseSmokeHarness {
             // The parent inspects the failed UI report and copies the diagnostics.
             exit(0)
         }
-        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "work-tools", "planning-tools"].contains(fixture.phase) {
+        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase) {
             model.commandPalettePresented = false
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet {
                     window.endSheet(sheet, returnCode: .cancel)
-                    if ["work-tools", "planning-tools"].contains(fixture.phase) { sheet.orderOut(nil) }
+                    if ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase) { sheet.orderOut(nil) }
                 }
             }
             try? await Task.sleep(for: .milliseconds(300))
         }
-        if ["work-tools", "planning-tools"].contains(fixture.phase), result["ok"] as? Bool == false {
+        if ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase), result["ok"] as? Bool == false {
             await model.close()
             exit(EXIT_FAILURE)
         }
@@ -404,8 +473,23 @@ struct ReleaseSmokeHarness {
         guard !visible.contains(where: { $0.contains(privateText) }) else {
             throw ReleaseSmokeModel.Failure.check("focus_does_not_show_private_markdown")
         }
+        func clickFocusButton(_ marker: String) async throws {
+            let button = try await wait("focus_button:" + marker) { nativeLabel(marker, window: window) }
+            button.scrollToVisible(button.bounds.insetBy(dx: 0, dy: -10))
+            _ = try await wait("focus_button_visible:" + marker) {
+                guard let current = nativeLabel(marker, window: window), !current.bounds.isEmpty else {
+                    return nil as Bool?
+                }
+                guard current.visibleRect.contains(current.bounds) else {
+                    current.scrollToVisible(current.bounds.insetBy(dx: 0, dy: -10))
+                    return nil
+                }
+                return true
+            }
+            try await planningClick(marker, window: window)
+        }
         try await checkRendered(window, step: "narrow_move_action", label: "focus-move:" + actionSource)
-        try await press("focus-move:" + actionSource, window: window)
+        try await clickFocusButton("focus-move:" + actionSource)
         let move = try await wait("focus_move_popover") {
             NSApp.windows.first(where: {
                 $0.isVisible && nativeLabel("focus-move-tomorrow", window: $0) != nil
@@ -420,7 +504,7 @@ struct ReleaseSmokeHarness {
                 ? true : nil
         }
         try await checkRendered(window, step: "narrow_complete_waiting", label: "focus-complete:" + waitingSource)
-        try await press("focus-complete:" + waitingSource, window: window)
+        try await clickFocusButton("focus-complete:" + waitingSource)
         _ = try await wait("focus_waiting_disappears_after_complete") {
             nativeLabel("focus-complete:" + waitingSource, window: window) == nil ? true : nil
         }
@@ -432,17 +516,26 @@ struct ReleaseSmokeHarness {
     private func openMarkdownQuickEntry(from window: NSWindow) async throws -> NSWindow {
         try shortcut("n", code: 45, window: window)
         return try await wait("quick_markdown_window") {
-            NSApp.windows.first(where: { $0.isVisible && $0.title == "Быстрая запись" && $0.firstResponder is NSTextView })
+            guard NSApp.isActive, let quick = NSApp.keyWindow, quick.isVisible,
+                  quick.title == "Быстрая запись", let editor = quick.firstResponder as? NSTextView,
+                  editor.isEditable, !editor.isFieldEditor else { return nil as NSWindow? }
+            return quick
         }
     }
 
     private func formatMarkdown(_ text: String, in window: NSWindow) async throws -> String {
-        let editor = try await wait("markdown_first_responder") { window.firstResponder as? NSTextView }
+        let editor = try await wait("markdown_first_responder") {
+            guard NSApp.isActive, window.isKeyWindow, NSApp.keyWindow === window,
+                  let editor = window.firstResponder as? NSTextView, editor.isEditable,
+                  !editor.isFieldEditor else { return nil as NSTextView? }
+            return editor
+        }
         try key(text, code: 0, window: window)
         _ = try await wait("markdown_typed_source") { editor.string == text ? true : nil }
-        try key("a", code: 0, modifiers: .command, window: window)
-        guard editor.selectedRange() == NSRange(location: 0, length: text.utf16.count) else {
-            throw ReleaseSmokeModel.Failure.check("native_markdown_selection")
+        try await selectAllText(in: window)
+        _ = try await wait("native_markdown_selection") {
+            window.firstResponder === editor && editor.selectedRange() == NSRange(location: 0, length: text.utf16.count)
+                ? true : nil
         }
         try key("b", code: 11, modifiers: .command, window: window)
         let source = "**" + text + "**"
@@ -698,8 +791,17 @@ struct ReleaseSmokeHarness {
 
         let menu = try await wait("navigation_menu", navigationMenu)
         let expected = WorkspaceSection.commonGroups.flatMap { $0 }
+        let editing = (window.firstResponder as? NSTextView)?.isEditable == true
+        func historyShortcut(_ title: String, key: String) -> Bool {
+            guard let item = menu.item(withTitle: title) else { return false }
+            if editing { return item.keyEquivalent.isEmpty }
+            return item.keyEquivalent == key &&
+                item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask) == .command
+        }
+        let historyItems = ["Назад", "Вперёд"]
         let paletteItems = ["Быстрый переход…", "Общий поиск…"]
-        guard menu.items.filter({ !$0.isSeparatorItem }).map(\.title) == paletteItems + expected.map(\.title),
+        guard menu.items.filter({ !$0.isSeparatorItem }).map(\.title) == historyItems + paletteItems + expected.map(\.title),
+              historyShortcut("Назад", key: "["), historyShortcut("Вперёд", key: "]"),
               menu.items.filter(\.isSeparatorItem).count == 3,
               let searchShortcut = menu.item(withTitle: "Общий поиск…"),
               searchShortcut.keyEquivalent.lowercased() == "f",
@@ -787,7 +889,7 @@ struct ReleaseSmokeHarness {
         let editor = try await wait("menu_save_editor") { findTextEditor(reopened.contentView, text: second) }
         guard reopened.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("menu_save_focus") }
         let edited = "Обсудить макеты с командой и записать решения до обеда"
-        try key("a", code: 0, modifiers: .command, window: reopened)
+        try await selectAllText(in: reopened)
         try key(edited, code: 0, window: reopened)
         let _ = try await wait("menu_save_enabled") { model.canSaveInboxEntry ? true : nil }
         try shortcut("n", code: 45, window: reopened)
@@ -798,8 +900,7 @@ struct ReleaseSmokeHarness {
             guard !model.workspaceIsKey, let command = saveCommand(), !command.isEnabled else { return nil as Bool? }
             return true
         }
-        let saveFromQuickEntry = try keyEvent("s", code: 1, modifiers: .command, window: otherWindow)
-        NSApp.sendEvent(saveFromQuickEntry)
+        try key("s", code: 1, modifiers: .command, window: otherWindow)
         try await Task.sleep(for: .milliseconds(150))
         guard ReleaseSmokeModel.usabilityHasDraft(model, edited) else {
             throw ReleaseSmokeModel.Failure.check("save_in_background")
@@ -904,13 +1005,13 @@ struct ReleaseSmokeHarness {
         return nil
     }
 
-    private func navigationMenu() -> NSMenu? {
+    func navigationMenu() -> NSMenu? {
         let menu = NSApp.mainMenu?.item(withTitle: "Переход")?.submenu
         menu?.update()
         return menu
     }
 
-    private func route(_ section: WorkspaceSection) throws {
+    func route(_ section: WorkspaceSection) throws {
         guard let menu = navigationMenu() else { throw ReleaseSmokeModel.Failure.check("navigation_menu_missing") }
         let index = menu.indexOfItem(withTitle: section.title)
         guard index >= 0, let item = menu.item(at: index), item.isEnabled, item.action != nil else {
@@ -919,13 +1020,24 @@ struct ReleaseSmokeHarness {
         menu.performActionForItem(at: index)
     }
 
-    private func checkMacOSRhythm(_ window: NSWindow, row: String) async throws {
-        try await checkAligned(window, names: ["layout-overview-title", "layout-overview-date"],
+    func checkMacOSRhythm(_ window: NSWindow, row: String) async throws {
+        try await checkAligned(window, names: ["layout-overview-title", "layout-overview-date",
+                                              "layout-overview-heading:Требуют внимания"],
                                step: "overview_header_alignment")
         try await checkAligned(window, names: [
-            "layout-overview-heading:Важное сегодня", "layout-overview-heading:Последние записи",
+            "layout-overview-heading:Расписание", "layout-overview-heading:Проекты с риском",
+            "layout-overview-heading:Последние записи",
             "layout-overview-row:" + row,
         ], step: "overview_text_alignment")
+        let _: Bool = try await wait("overview_adaptive_columns") {
+            guard let content = window.contentView,
+                  let left = nativeLabel("layout-overview-heading:Требуют внимания", window: window),
+                  let right = nativeLabel("layout-overview-heading:Расписание", window: window) else { return nil }
+            let l = left.convert(left.bounds, to: content)
+            let r = right.convert(right.bounds, to: content)
+            let fits = content.bounds.width >= 1100 ? r.minX > l.maxX : abs(l.minX - r.minX) <= 2
+            return fits ? true : nil
+        }
         try await checkAligned(window, names: [
             "sidebar-text:overview", "sidebar-text:inbox", "sidebar-text:settings", "sidebar-text:personal",
         ], step: "sidebar_text_alignment")
@@ -964,7 +1076,8 @@ struct ReleaseSmokeHarness {
         try await checkRendered(window, step: "filled_recent", label: "overview-recent:" + entered)
         try await observe("overview-filled-light", "overview-priority:" + ReleaseSmokeModel.usabilityFocusText)
         let _ = try await wait("public_overview") { ReleaseSmokeModel.overviewShowsOnlyPublic(model) ? true : nil }
-        try await press("overview-recent:" + entered, window: window)
+        try await revealRow("overview-recent:" + entered, window: window)
+        try await planningClick("overview-recent:" + entered, window: window)
         let _ = try await wait("overview_opens_target") {
             model.section == .inbox && ReleaseSmokeModel.layoutSelection(model) == entered ? true : nil
         }
@@ -981,26 +1094,27 @@ struct ReleaseSmokeHarness {
         try await capture(window, name: "inbox-filtered")
         let editor = try await wait("usability_editor") { findTextEditor(window.contentView, text: entered) }
         guard window.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("usability_editor_focus") }
-        try key("a", code: 0, modifiers: .command, window: window)
+        try await selectAllText(in: window)
         let edited = "Подготовить план релиза к пятнице"
         try key(edited, code: 0, window: window)
         let _ = try await wait("usability_draft") { ReleaseSmokeModel.usabilityHasDraft(model, edited) ? true : nil }
-        try await press("inbox-return", window: window)
+        try await planningClick("inbox-return", window: window)
         let _ = try await wait("overview_back_preserves_draft") {
             model.section == .overview && ReleaseSmokeModel.usabilityHasDraft(model, edited) ? true : nil
         }
         try await checkRendered(window, step: "return_target", label: "overview-recent:" + entered)
-        try await press("overview-recent:" + entered, window: window)
+        try await revealRow("overview-recent:" + entered, window: window)
+        try await planningClick("overview-recent:" + entered, window: window)
         let _ = try await wait("same_entry_retains_draft") {
             model.section == .inbox && model.canSaveInboxEntry && ReleaseSmokeModel.usabilityHasDraft(model, edited) ? true : nil
         }
-        try await press("Сохранить", window: window)
+        try await planningClick("Сохранить", window: window)
         try await observe("inbox-saved", "Изменения сохранены")
         guard await ReleaseSmokeModel.layoutSaved(model, body: edited) else {
             throw ReleaseSmokeModel.Failure.check("usability_saved")
         }
 
-        try await press("inbox-return", window: window)
+        try await planningClick("inbox-return", window: window)
         let _ = try await wait("overview_before_resize") { model.section == .overview ? true : nil }
         window.setContentSize(NSSize(width: 680, height: 440))
         model.appearance = .dark
@@ -1031,7 +1145,7 @@ struct ReleaseSmokeHarness {
 
         let editor = try await wait("smart_input_editor") { findTextEditor(quick.contentView, text: task) }
         guard quick.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("smart_input_refocus") }
-        try key("a", code: 0, modifiers: .command, window: quick)
+        try await selectAllText(in: quick)
         try key(note, code: 0, window: quick)
         _ = try await wait("smart_input_stale_removed") {
             ReleaseSmokeModel.quickCanSave(model, text: note) &&
@@ -1094,7 +1208,7 @@ struct ReleaseSmokeHarness {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func waitForKeySmokeWindow(_ window: NSWindow, step: String) async throws {
+    func waitForKeySmokeWindow(_ window: NSWindow, step: String) async throws {
         _ = try await wait(step) { NSApp.isActive && window.isKeyWindow ? true : nil }
     }
 
@@ -1134,7 +1248,7 @@ struct ReleaseSmokeHarness {
         guard window.makeFirstResponder(inboxEditor), window.firstResponder === inboxEditor else {
             throw ReleaseSmokeModel.Failure.check("inbox_focus")
         }
-        try key("a", code: 0, modifiers: .command, window: window)
+        try await selectAllText(in: window)
         let edited = "Synthetic keyboard edit persisted"
         try key(edited, code: 0, window: window)
         let _ = try await wait("inbox_keyboard_text") { inboxEditor.string == edited ? true : nil }
@@ -1175,6 +1289,7 @@ struct ReleaseSmokeHarness {
         let _ = try await wait("dark_appearance") {
             window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? true : nil
         }
+        try await see("workspace-menu", in: window)
         try await checkSidebarGeometry(window)
         try await observe("narrow-dark", "design:" + native)
         model.smokeAccessibility = true
@@ -1199,7 +1314,7 @@ struct ReleaseSmokeHarness {
                 "keyboard": "capture+edit+settings+return", "save": "native-button", "size": "wide+narrow", "theme": "light+dark"]
     }
 
-    private func findTextEditor(_ view: NSView?, text: String) -> NSTextView? {
+    func findTextEditor(_ view: NSView?, text: String) -> NSTextView? {
         guard let view else { return nil }
         if let editor = view as? NSTextView, editor.string == text, editor.isEditable { return editor }
         return view.subviews.lazy.compactMap { findTextEditor($0, text: text) }.first
@@ -1211,20 +1326,31 @@ struct ReleaseSmokeHarness {
                !label.isHiddenOrHasHiddenAncestor {
                 return label
             }
-            return view.subviews.lazy.compactMap(find).first
+            // Avoid re-evaluating the first non-nil subtree at each nesting level.
+            for child in view.subviews {
+                if let label = find(child) { return label }
+            }
+            return nil
         }
-        if ["patch20", "workspace-design"].contains(fixture.phase), let frame = window.contentView?.superview {
+        if (text.hasPrefix("workspace-") || ["patch20", "workspace-design", "daily-workspace", "glass-workspace"].contains(fixture.phase)),
+           let frame = window.contentView?.superview {
             return find(frame)
         }
         return window.contentView.flatMap(find)
     }
 
     private func checkSidebarGeometry(_ window: NSWindow, reveal: Bool = true) async throws {
+        // This scenario measures the explicitly expanded panel at minimum width.
+        if visibleLabel("workspace-menu", window: window) != nil {
+            try await toggleSidebarShortcut(window)
+            _ = try await sidebarWidth(window, visible: true)
+        }
         let personal = try await wait("sidebar_private_row") { nativeLabel("sidebar-personal", window: window) }
         if reveal { personal.scrollToVisible(personal.bounds) }
         try await Task.sleep(for: .milliseconds(200))
         let _ = try await wait("sidebar_rows_fit") {
-            guard let settings = nativeLabel("sidebar-settings", window: window), let content = window.contentView else {
+            guard let personal = nativeLabel("sidebar-personal", window: window),
+                  let settings = nativeLabel("sidebar-settings", window: window), let content = window.contentView else {
                 return nil as Bool?
             }
             let privateRect = personal.convert(personal.bounds, to: content)
@@ -1259,17 +1385,38 @@ struct ReleaseSmokeHarness {
         }
     }
 
-    private func shortcut(_ value: String, code: UInt16, window: NSWindow) throws {
+    func shortcut(_ value: String, code: UInt16, window: NSWindow) throws {
         let event = try keyEvent(value, code: code, modifiers: .command, window: window)
         guard NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
             throw ReleaseSmokeModel.Failure.check("shortcut_" + value)
         }
     }
 
-    private func key(_ value: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+    // AppKit sends editing commands through the key window, while a plain
+    // character can reach an inactive editor. Never replace a partial selection.
+    func selectAllText(in window: NSWindow) async throws {
+        if !NSApp.isActive, NSApp.keyWindow == nil || NSApp.keyWindow === window {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+        let editor = try await wait("select_all_active_editor") {
+            guard NSApp.isActive, NSApp.keyWindow === window, window.isKeyWindow,
+                  let editor = window.firstResponder as? NSTextView, editor.isEditable else {
+                return nil as NSTextView?
+            }
+            return editor
+        }
+        let range = NSRange(location: 0, length: editor.string.utf16.count)
+        try key("a", code: 0, modifiers: .command, window: window)
+        _ = try await wait("select_all_entire_editor") {
+            window.firstResponder === editor && editor.selectedRange() == range ? true : nil
+        }
+    }
+
+    func key(_ value: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
                      window: NSWindow) throws {
         let event = try keyEvent(value, code: code, modifiers: modifiers, window: window)
-        NSApp.sendEvent(event)
+        keyboard.send(event)
     }
 
     private func keyEvent(_ value: String, code: UInt16, modifiers: NSEvent.ModifierFlags,
@@ -1292,7 +1439,7 @@ struct ReleaseSmokeHarness {
         throw ReleaseSmokeModel.Failure.check(step)
     }
 
-    private func checkRendered(_ window: NSWindow, step: String, label: String) async throws {
+    func checkRendered(_ window: NSWindow, step: String, label: String) async throws {
         let _ = try await wait("render_" + step) {
             accessibilityStrings(window, reveal: label).contains(where: { $0.contains(label) }) ? true : nil
         }
@@ -1325,7 +1472,7 @@ struct ReleaseSmokeHarness {
 
     private func bitmap(_ window: NSWindow) throws -> NSBitmapImageRep {
         guard let content = window.contentView,
-              let view = ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search", "patch20", "workspace-design"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
+              let view = ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "daily-workspace", "glass-workspace"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
               view.window === window,
               let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw ReleaseSmokeModel.Failure.check("capture")
@@ -1337,9 +1484,16 @@ struct ReleaseSmokeHarness {
     }
 
     func capture(_ window: NSWindow, name: String) async throws {
+        if fixture.phase == "glass-workspace", name == "glass-menu" {
+            guard NSApp.windows.contains(where: {
+                $0.isVisible && visibleLabel("workspace-menu-panel", window: $0) != nil
+            }) else { throw ReleaseSmokeModel.Failure.check("menu_missing_at_capture") }
+        } else if ["planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase), !name.hasPrefix("failed-") {
+            try await waitForPlanningKey(window, step: "capture_key:" + name)
+        }
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
             image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
         } else {
@@ -1367,7 +1521,7 @@ struct ReleaseSmokeHarness {
         configuration.width = Int(window.frame.width * window.backingScaleFactor)
         configuration.height = Int(window.frame.height * window.backingScaleFactor)
         configuration.showsCursor = false
-        if ["reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design"].contains(fixture.phase) {
+        if ["reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase) {
             configuration.includeChildWindows = true
         }
         configuration.ignoreShadowsSingleWindow = true
@@ -1380,6 +1534,118 @@ struct ReleaseSmokeHarness {
 // Shared in-process UI interactions for signed smoke scenarios.
 @MainActor
 extension ReleaseSmokeHarness {
+    private func checkWorkspaceKeyTransfer(_ window: NSWindow) async throws {
+        try await waitForWorkspaceKey(window, step: "workspace_key_before_panel")
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 90),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.orderOut(nil) }
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        _ = try await wait("workspace_key_lost") {
+            window.isVisible && !window.isKeyWindow && panel.isVisible && panel.isKeyWindow &&
+                NSApp.keyWindow === panel ? true : nil
+        }
+        var recovery = WorkspaceKeyRecovery()
+        guard !workspaceHasKey(window, recovery: &recovery), recovery.attempts == 0,
+              panel.isKeyWindow, NSApp.keyWindow === panel, !window.isKeyWindow else {
+            throw ReleaseSmokeModel.Failure.check("workspace_panel_retains_key")
+        }
+    }
+
+    struct WorkspaceKeyRecovery {
+        var attempts = 0
+        var nextAttempt: ContinuousClock.Instant?
+    }
+
+    func waitForWorkspaceKey(_ window: NSWindow, step: String) async throws {
+        var recovery = WorkspaceKeyRecovery()
+        _ = try await wait(step) { workspaceHasKey(window, recovery: &recovery) ? true : nil }
+    }
+
+    func waitForPlanningKey(_ window: NSWindow, step: String) async throws {
+        guard let parent = window.sheetParent else {
+            try await waitForWorkspaceKey(window, step: step)
+            return
+        }
+        var recovery = WorkspaceKeyRecovery()
+        _ = try await wait(step) { workspaceHasKey(window, recovery: &recovery, attachedTo: parent) ? true : nil }
+    }
+
+    private func hasOtherWorkspaceWindow(_ window: NSWindow, excluding parent: NSWindow? = nil) -> Bool {
+        NSApp.windows.contains {
+            $0 !== window && $0 !== parent && $0.isVisible && ($0.canBecomeKey || $0.canBecomeMain || $0.isSheet)
+        }
+    }
+
+    func workspaceHasKey(_ window: NSWindow, recovery: inout WorkspaceKeyRecovery,
+                                 attachedTo parent: NSWindow? = nil) -> Bool {
+        if let parent {
+            guard parent.isVisible, !parent.isMiniaturized, parent.attachedSheet === window,
+                  !parent.sheets.contains(where: { $0 !== window }) else { return false }
+        }
+        guard window.isVisible, !window.isMiniaturized, window.canBecomeKey,
+              window.sheetParent === parent, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              NSApp.keyWindow == nil || NSApp.keyWindow === window,
+              !hasOtherWorkspaceWindow(window, excluding: parent) else { return false }
+        if NSApp.isActive && window.isKeyWindow && NSApp.keyWindow === window { return true }
+        guard recovery.attempts < 2 else { return false }
+        // Let AppKit finish the focus transfer before requesting activation.
+        let now = ContinuousClock.now
+        guard let nextAttempt = recovery.nextAttempt else {
+            recovery.nextAttempt = now + .milliseconds(300)
+            return false
+        }
+        guard now >= nextAttempt else { return false }
+        recovery.attempts += 1
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        window.makeKeyAndOrderFront(nil)
+        recovery.nextAttempt = ContinuousClock.now + .milliseconds(300)
+        return false
+    }
+
+    func sidebarWidth(_ window: NSWindow, visible: Bool, reference: CGFloat? = nil) async throws -> CGFloat {
+        let titles = visible ? ["Скрыть боковую панель", "Hide Sidebar"] : ["Показать боковую панель", "Show Sidebar"]
+        let stage = visible ? "open" : "closed"
+        var previousToggle: NSRect?
+        let width = try await wait("workspace_sidebar_geometry_" + stage) { () -> CGFloat? in
+            let previous = previousToggle
+            previousToggle = nil
+            guard let content = window.contentView, let detail = visibleLabel("workspace-detail", window: window),
+                  let toggle = visibleLabel("workspace-sidebar-toggle", window: window),
+                  toggle.visibleRect.contains(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY)),
+                  (visibleLabel("sidebar-overview", window: window) != nil) == visible,
+                  (visibleLabel("sidebar-settings", window: window) != nil) == visible else { return nil }
+            let frame = detail.convert(detail.bounds, to: content)
+            let inset = frame.minX - content.bounds.minX
+            guard visible ? inset >= 190 : abs(inset) <= 2 else { return nil }
+            if let reference {
+                guard visible ? abs(frame.width - reference) <= 2 : frame.width >= reference + 190 else { return nil }
+            }
+            let toggleFrame = toggle.convert(toggle.bounds, to: nil)
+            previousToggle = toggleFrame
+            return previous == toggleFrame ? frame.width : nil
+        }
+        var recovery = WorkspaceKeyRecovery()
+        _ = try await wait("workspace_sidebar_menu_" + stage) { () -> Bool? in
+            guard workspaceHasKey(window, recovery: &recovery) else { return nil }
+            let items = sidebarCommands().filter {
+                $0.keyEquivalent == "s" &&
+                    $0.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask) == [.command, .control]
+            }
+            guard items.count == 1, titles.contains(items[0].title), items[0].isEnabled else { return nil }
+            return true
+        }
+        return width
+    }
+
+    private func sidebarCommands() -> [NSMenuItem] {
+        (NSApp.mainMenu?.items ?? []).compactMap(\.submenu).flatMap { menu in
+            menu.update()
+            return menu.items.filter { $0.keyEquivalent.lowercased() == "s" || $0.title.contains("боковую панель") }
+        }
+    }
+
     func sourceEditor(_ view: NSView?, containing text: String) -> NSTextView? {
         guard let view else { return nil }
         if let editor = view as? NSTextView, editor.isEditable, !editor.isFieldEditor, editor.string.contains(text) {
@@ -1414,10 +1680,10 @@ extension ReleaseSmokeHarness {
 }
 
 @MainActor
-private extension ReleaseSmokeHarness {
+extension ReleaseSmokeHarness {
     func workTools(model: WorkspaceModel, window: NSWindow, files: URL) async throws -> [String: String] {
         try await adaptiveAppearance(.light, model: model, window: window)
-        try await checkProjectMaterials(window, files: files)
+        try await checkProjectMaterials(window, model: model, files: files)
         try await checkPlanner(window, model: model)
         try await checkQuickTemplate(window, model: model)
         try await checkCalendarExport(window, files: files)
@@ -1429,9 +1695,13 @@ private extension ReleaseSmokeHarness {
         String(format: "23000000-0000-4000-8000-%012d", index)
     }
 
-    func checkProjectMaterials(_ window: NSWindow, files: URL) async throws {
-        try await press("sidebar-projects", window: window)
-        try await press("directory-row:Атлас", window: window)
+    func checkProjectMaterials(_ window: NSWindow, model: WorkspaceModel, files: URL) async throws {
+        try await planningClick("sidebar-projects", window: window)
+        _ = try await wait("project_directory_visible") {
+            model.section == .projects && visibleLabel("directory-search", window: window) != nil &&
+                nativeLabel("layout-overview-title", window: window) == nil ? true : nil
+        }
+        try await planningClick("directory-row:Атлас", window: window)
         try await press("project-materials", window: window)
         let sheet = try await wait("materials_sheet") { window.attachedSheet }
         try await press("materials-blockers", window: sheet)
@@ -1512,7 +1782,7 @@ private extension ReleaseSmokeHarness {
         _ = try await wait("meeting_schedule_cleared") { self.visibleLabel("meeting-date", window: meeting) == nil ? true : nil }
         guard meeting.makeFirstResponder(body), meeting.firstResponder === body, body.isEditable, !body.isFieldEditor
         else { throw ReleaseSmokeModel.Failure.check("meeting_focus") }
-        try key("a", code: 0, modifiers: .command, window: meeting)
+        try await selectAllText(in: meeting)
         try key("\u{7f}", code: 51, window: meeting)
         _ = try await wait("meeting_cleared") { body.string.isEmpty && meeting.firstResponder === body ? true : nil }
         try await press("meeting-cancel", window: meeting)
@@ -1524,7 +1794,7 @@ private extension ReleaseSmokeHarness {
         let first = "planner-select:" + toolsID(320)
         let second = "planner-select:" + toolsID(321)
         try await searchTools("Атлас", marker: "planner-search", in: window)
-        try await press("planner-undated", window: window)
+        try await planningClick("planner-undated", window: window)
         _ = try await wait("planner_undated") {
             guard self.visibleLabel("planner-select:" + self.toolsID(324), window: window) != nil,
                   self.visibleLabel("planner-select:" + self.toolsID(100), window: window) == nil else { return nil as Bool? }
@@ -1539,29 +1809,29 @@ private extension ReleaseSmokeHarness {
         let start = "planner-week-start:\(Int(current.start.timeIntervalSince1970))"
         let next = "planner-week-start:\(Int(current.end.timeIntervalSince1970))"
         _ = try await wait("planner_current_week") { self.visibleLabel(start, window: window) }
-        try await press("planner-next", window: window)
+        try await planningClick("planner-next", window: window)
         _ = try await wait("planner_next_week") { self.visibleLabel(next, window: window) }
-        try await press("planner-previous", window: window)
+        try await planningClick("planner-previous", window: window)
         _ = try await wait("planner_previous_week") { self.visibleLabel(start, window: window) }
-        try await press("planner-overdue", window: window)
+        try await planningClick("planner-overdue", window: window)
         _ = try await wait("planner_overdue") {
             self.visibleLabel(first, window: window) != nil && self.visibleLabel(second, window: window) != nil ? true : nil
         }
         try await capture(window, name: "planner-light")
-        try await press("planner-workload", window: window)
+        try await planningClick("planner-workload", window: window)
         _ = try await wait("planner_workload") {
             self.visibleLabel("planner-load:Анна Орлова", window: window) != nil &&
             self.visibleLabel("planner-load:Илья Ветров", window: window) != nil ? true : nil
         }
         try await adaptiveAppearance(.dark, model: model, window: window)
         try await capture(window, name: "workload-dark")
-        try await press("planner-workload", window: window)
+        try await planningClick("planner-workload", window: window)
         _ = try await wait("planner_rows_restored") { self.visibleLabel(first, window: window) }
-        try await press(first, window: window)
+        try await planningClick(first, window: window)
         _ = try await wait("planner_first_selected") { self.visibleLabel("planner-selected:1", window: window) }
-        try await press(second, window: window)
+        try await planningClick(second, window: window)
         _ = try await wait("planner_second_selected") { self.visibleLabel("planner-selected:2", window: window) }
-        try await press("planner-move", window: window)
+        try await planningClick("planner-move", window: window)
         let sheet = try await wait("planner_confirmation") { window.attachedSheet }
         try await checkRendered(sheet, step: "planner_date", label: "planner-date")
         for index in [320, 321] {
@@ -1642,8 +1912,12 @@ private extension ReleaseSmokeHarness {
             "project-summary-at:" + formatter.string(from: dates.meeting), task, meeting,
         ]
         try await adaptiveAppearance(.light, model: model, window: window)
-        try await press("sidebar-projects", window: window)
-        try await press("directory-row:Атлас", window: window)
+        try await planningClick("sidebar-projects", window: window)
+        _ = try await wait("project_directory_visible") {
+            model.section == .projects && visibleLabel("directory-search", window: window) != nil &&
+                nativeLabel("layout-overview-title", window: window) == nil ? true : nil
+        }
+        try await planningClick("directory-row:Атлас", window: window)
         for label in labels {
             try await checkRendered(window, step: label, label: label)
         }
@@ -1700,7 +1974,7 @@ private extension ReleaseSmokeHarness {
         try await press("inbox-row:" + original, window: window)
         let editor = try await wait("workspace_editor") { findTextEditor(window.contentView, text: original) }
         guard window.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("workspace_focus") }
-        try key("a", code: 0, modifiers: .command, window: window)
+        try await selectAllText(in: window)
         try key(draft, code: 0, window: window)
         _ = try await wait("workspace_draft") {
             ReleaseSmokeModel.usabilityHasDraft(model, draft) && editor.string == draft ? true : nil
@@ -1720,7 +1994,7 @@ private extension ReleaseSmokeHarness {
             let selection = NSRange(location: 6, length: 8)
             editor.setSelectedRange(selection)
             try await capture(window, name: "inbox-open-" + name)
-            try await press("workspace-sidebar-toggle", window: window)
+            try await planningClick("workspace-sidebar-toggle", window: window)
             if name == "wide-light" {
                 _ = try await wait("workspace_sidebar_clicked") {
                     visibleLabel("sidebar-overview", window: window) == nil ? true : nil
@@ -1737,7 +2011,7 @@ private extension ReleaseSmokeHarness {
             _ = try await sidebarWidth(window, visible: true, reference: expanded)
             try await toggleSidebarShortcut(window)
             _ = try await sidebarWidth(window, visible: false, reference: expanded)
-            try await press("workspace-sidebar-toggle", window: window)
+            try await planningClick("workspace-sidebar-toggle", window: window)
             _ = try await sidebarWidth(window, visible: true, reference: expanded)
             if name == "medium-light" {
                 _ = try await wait("workspace_editor_compact") { visibleLabel("inbox-back", window: window) }
@@ -1780,7 +2054,7 @@ private extension ReleaseSmokeHarness {
         }
         _ = try await sidebarWidth(window, visible: false)
         try await capture(window, name: "calendar-closed-compact-dark")
-        try await press("workspace-sidebar-toggle", window: window)
+        try await planningClick("workspace-sidebar-toggle", window: window)
         _ = try await sidebarWidth(window, visible: true)
         try await capture(window, name: "calendar-open-compact-dark")
         window.setContentSize(NSSize(width: 1120, height: 740))
@@ -1803,103 +2077,11 @@ private extension ReleaseSmokeHarness {
         return widths
     }
 
-    private func toggleSidebarShortcut(_ window: NSWindow) async throws {
+    func toggleSidebarShortcut(_ window: NSWindow) async throws {
         try await waitForWorkspaceKey(window, step: "workspace_sidebar_key")
         let event = try keyEvent("s", code: 1, modifiers: [.command, .control], window: window)
         guard NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
             throw ReleaseSmokeModel.Failure.check("workspace_sidebar_shortcut")
-        }
-    }
-
-    private func checkWorkspaceKeyTransfer(_ window: NSWindow) async throws {
-        try await waitForWorkspaceKey(window, step: "workspace_key_before_panel")
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 90),
-                            styleMask: [.titled], backing: .buffered, defer: false)
-        panel.isReleasedWhenClosed = false
-        defer { panel.orderOut(nil) }
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-        _ = try await wait("workspace_key_lost") {
-            window.isVisible && !window.isKeyWindow && panel.isVisible && panel.isKeyWindow &&
-                NSApp.keyWindow === panel ? true : nil
-        }
-        var recovery = WorkspaceKeyRecovery()
-        guard !workspaceHasKey(window, recovery: &recovery), recovery.attempts == 0,
-              panel.isKeyWindow, NSApp.keyWindow === panel, !window.isKeyWindow else {
-            throw ReleaseSmokeModel.Failure.check("workspace_panel_retains_key")
-        }
-    }
-
-    private struct WorkspaceKeyRecovery {
-        var attempts = 0
-        var nextAttempt: ContinuousClock.Instant?
-    }
-
-    private func waitForWorkspaceKey(_ window: NSWindow, step: String) async throws {
-        var recovery = WorkspaceKeyRecovery()
-        _ = try await wait(step) { workspaceHasKey(window, recovery: &recovery) ? true : nil }
-    }
-
-    private func hasOtherWorkspaceWindow(_ window: NSWindow) -> Bool {
-        NSApp.windows.contains {
-            $0 !== window && $0.isVisible && ($0.canBecomeKey || $0.canBecomeMain || $0.isSheet)
-        }
-    }
-
-    private func workspaceHasKey(_ window: NSWindow, recovery: inout WorkspaceKeyRecovery) -> Bool {
-        guard window.isVisible, !window.isMiniaturized, window.canBecomeKey,
-              window.sheetParent == nil, window.attachedSheet == nil, NSApp.modalWindow == nil,
-              NSApp.keyWindow == nil || NSApp.keyWindow === window,
-              !hasOtherWorkspaceWindow(window) else { return false }
-        if NSApp.isActive && window.isKeyWindow && NSApp.keyWindow === window { return true }
-        guard recovery.attempts < 2 else { return false }
-        // Let AppKit finish the focus transfer before requesting activation.
-        let now = ContinuousClock.now
-        guard let nextAttempt = recovery.nextAttempt else {
-            recovery.nextAttempt = now + .milliseconds(300)
-            return false
-        }
-        guard now >= nextAttempt else { return false }
-        recovery.attempts += 1
-        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        window.makeKeyAndOrderFront(nil)
-        recovery.nextAttempt = ContinuousClock.now + .milliseconds(300)
-        return false
-    }
-
-    private func sidebarWidth(_ window: NSWindow, visible: Bool, reference: CGFloat? = nil) async throws -> CGFloat {
-        let titles = visible ? ["Скрыть боковую панель", "Hide Sidebar"] : ["Показать боковую панель", "Show Sidebar"]
-        let stage = visible ? "open" : "closed"
-        let width = try await wait("workspace_sidebar_geometry_" + stage) { () -> CGFloat? in
-            guard let content = window.contentView, let detail = visibleLabel("workspace-detail", window: window),
-                  visibleLabel("workspace-sidebar-toggle", window: window) != nil,
-                  (visibleLabel("sidebar-overview", window: window) != nil) == visible,
-                  (visibleLabel("sidebar-settings", window: window) != nil) == visible else { return nil }
-            let frame = detail.convert(detail.bounds, to: content)
-            let inset = frame.minX - content.bounds.minX
-            guard visible ? inset >= 190 : abs(inset) <= 2 else { return nil }
-            if let reference {
-                guard visible ? abs(frame.width - reference) <= 2 : frame.width >= reference + 190 else { return nil }
-            }
-            return frame.width
-        }
-        var recovery = WorkspaceKeyRecovery()
-        _ = try await wait("workspace_sidebar_menu_" + stage) { () -> Bool? in
-            guard workspaceHasKey(window, recovery: &recovery) else { return nil }
-            let items = sidebarCommands().filter {
-                $0.keyEquivalent == "s" &&
-                    $0.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask) == [.command, .control]
-            }
-            guard items.count == 1, titles.contains(items[0].title), items[0].isEnabled else { return nil }
-            return true
-        }
-        return width
-    }
-
-    private func sidebarCommands() -> [NSMenuItem] {
-        (NSApp.mainMenu?.items ?? []).compactMap(\.submenu).flatMap { menu in
-            menu.update()
-            return menu.items.filter { $0.keyEquivalent.lowercased() == "s" || $0.title.contains("боковую панель") }
         }
     }
 
@@ -1992,14 +2174,16 @@ private extension ReleaseSmokeHarness {
         guard !labels.contains(where: { $0.contains("TRACE-20-PRIVATE-SYNTHETIC") || $0.hasSuffix("000000000025") }) else {
             throw ReleaseSmokeModel.Failure.check("patch20_private_meeting")
         }
-        try await press(calendarRow, window: window)
+        try await revealRow(calendarRow, window: window)
+        try await planningClick(calendarRow, window: window)
         _ = try await wait("patch20_open_entry") {
             model.section == .inbox && ReleaseSmokeModel.layoutSelection(model) == "Обсуждение прототипа"
                 ? true : nil
         }
         try await press("inbox-return-calendar", window: window)
         try await checkRendered(window, step: "patch20_return", label: calendarRow)
-        try await press("calendar-new", window: window)
+        try await revealRow("calendar-new", window: window)
+        try await planningClick("calendar-new", window: window)
         let sheet = try await wait("patch20_meeting_sheet") { window.attachedSheet }
         try await checkRendered(sheet, step: "patch20_meeting_time", label: "meeting-time")
         try await checkRendered(sheet, step: "patch20_meeting_date", label: "meeting-date")
@@ -2183,12 +2367,14 @@ private extension ReleaseSmokeHarness {
         try await capture(window, name: "inbox-compact-light")
 
         guard window.makeFirstResponder(editor) else { throw ReleaseSmokeModel.Failure.check("compact_edit_focus") }
-        try key("a", code: 0, modifiers: .command, window: window)
+        try await selectAllText(in: window)
         try key(updated, code: 0, window: window)
         _ = try await wait("compact_edit_input") {
             ReleaseSmokeModel.usabilityHasDraft(model, updated) && editor.string == updated ? true : nil
         }
         try await checkInboxDraftGuard(model: model, window: window, row: row, original: original, updated: updated)
+        try await waitForWorkspaceKey(window, step: "inbox_draft_guard_dismissed")
+        try await see("inbox-back", in: window)
         try key("f", code: 3, modifiers: .command, window: window)
         let search = try await wait("cmd_f_returns_to_list_and_focuses_search") {
             guard let field = self.visibleInboxSearch(window),
@@ -2303,10 +2489,9 @@ private extension ReleaseSmokeHarness {
         try await capture(window, name: "person-meeting-compact-dark")
         let meetingBody = "**Синтетический итог встречи один на один**"
         let editor = try await wait("person_card_1_to_1_body_editor") {
-            self.findTextEditor(personMeeting.contentView, text: "")
-        }
-        guard personMeeting.makeFirstResponder(editor) else {
-            throw ReleaseSmokeModel.Failure.check("person_card_1_to_1_editor_focus")
+            guard let editor = personMeeting.firstResponder as? NSTextView,
+                  editor.isEditable, !editor.isFieldEditor, editor.string.isEmpty else { return nil as NSTextView? }
+            return editor
         }
         try key(meetingBody, code: 0, window: personMeeting)
         _ = try await wait("person_card_1_to_1_body_entered") { editor.string == meetingBody ? true : nil }
@@ -2326,14 +2511,20 @@ private extension ReleaseSmokeHarness {
         try await capture(window, name: "project-wide-light")
         window.setContentSize(NSSize(width: 690, height: 500))
         try await adaptiveAppearance(.dark, model: model, window: window)
-        try await press("directory-project-meeting", window: window)
+        try await see("workspace-menu", in: window)
+        try await see("directory-back", in: window)
+        try await planningClick("directory-project-meeting", window: window)
         try await dismissAdaptiveSheet(window, content: "markdown-preview-meeting-body", cancel: "meeting-cancel")
         try await pickMenuOption("Синтетический второй собеседник", using: "meeting-person", in: window)
         try await checkRendered(window, step: "compact_empty_meeting_agenda", label: "meeting-agenda-empty")
         try await capture(window, name: "meeting-compact-dark")
-        try await press("meeting-create", window: window)
+        try await planningClick("meeting-create", window: window)
         try await dismissAdaptiveSheet(window, content: "markdown-preview-meeting-body", cancel: "meeting-cancel")
 
+        if visibleLabel("workspace-menu", window: window) != nil {
+            try await toggleSidebarShortcut(window)
+            _ = try await sidebarWidth(window, visible: true)
+        }
         try await press("sidebar-personal", window: window)
         try await press(personalRow, window: window)
         try await checkRendered(window, step: "compact_personal_markdown", label: "Синтетическая личная заметка")
@@ -2395,7 +2586,7 @@ private extension ReleaseSmokeHarness {
     }
 }
 
-private extension ReleaseSmokeHarness {
+extension ReleaseSmokeHarness {
     func sharedSearch(model: WorkspaceModel, window: NSWindow) async throws -> [String: String] {
         let original = "Синтетическая экспедиция %_ к дальнему полигону проверки общего поиска"
         let person = "Синтетическая экспедиция и вымышленный координатор дальнего полигона"
@@ -2411,6 +2602,13 @@ private extension ReleaseSmokeHarness {
         try await checkSharedSearchOffer(window)
 
         let sheet = try await openSharedSearch(window)
+        try await replaceSharedQuery(#"тип:проект "экспедиция" -архив"#, sheet: sheet)
+        try await expectSharedSelection(3, sheet: sheet, step: "shared_pattern_selection")
+        let patternRows = accessibilityStrings(sheet).filter { $0.hasPrefix("shared-search-row:") }
+        guard Set(patternRows) == ["shared-search-row:" + sharedID(3)] else {
+            throw ReleaseSmokeModel.Failure.check("shared_pattern_scope")
+        }
+        try await capture(window, name: "shared-pattern-light")
         try await replaceSharedQuery("экспедиция", sheet: sheet)
         let rows = Set([1, 2, 3, 8, 9].map { "shared-search-row:" + sharedID($0) })
         _ = try await wait("shared_exact_scope") {
@@ -2472,7 +2670,7 @@ private extension ReleaseSmokeHarness {
         guard window.makeFirstResponder(editor) else {
             throw ReleaseSmokeModel.Failure.check("shared_entry_editor_focus")
         }
-        try key("a", code: 0, modifiers: .command, window: window)
+        try await selectAllText(in: window)
         try key(draft, code: 0, window: window)
         _ = try await wait("shared_entry_draft_changed") {
             ReleaseSmokeModel.usabilityHasDraft(model, draft) ? true : nil
@@ -2498,7 +2696,7 @@ private extension ReleaseSmokeHarness {
         guard window.makeFirstResponder(retained) else {
             throw ReleaseSmokeModel.Failure.check("shared_retained_draft_focus")
         }
-        try key("a", code: 0, modifiers: .command, window: window)
+        try await selectAllText(in: window)
         try key(original, code: 0, window: window)
         _ = try await wait("shared_restore_original_body") { retained.string == original ? true : nil }
 
@@ -2618,7 +2816,7 @@ private extension ReleaseSmokeHarness {
     }
 
     func replaceSharedQuery(_ query: String, sheet: NSWindow) async throws {
-        try key("a", code: 0, modifiers: .command, window: sheet)
+        try await selectAllText(in: sheet)
         try key(query, code: 0, window: sheet)
         _ = try await wait("shared_query_input") {
             (sheet.firstResponder as? NSTextView)?.string == query ? true : nil

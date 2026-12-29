@@ -1,6 +1,28 @@
 import Foundation
 import Observation
 
+struct DirectoryFilters {
+    var query = ""
+    var role = ""
+    var team = ""
+    var state: ProjectState?
+
+    var active: Bool {
+        LocalListFilter.active(query) || !role.isEmpty || !team.isEmpty || state != nil
+    }
+
+    func matches(_ item: DirectoryItem) -> Bool {
+        switch item {
+        case .person(let person):
+            return (role.isEmpty || role == person.role) && (team.isEmpty || team == person.team)
+                && LocalListFilter.includes(query, values: [person.name, person.role, person.team])
+        case .project(let project):
+            return (state == nil || state?.rawValue == project.state)
+                && LocalListFilter.includes(query, values: [project.title, project.jiraKey ?? ""])
+        }
+    }
+}
+
 enum RelatedSection: String, CaseIterable, Identifiable {
     case related, waiting, summary, open, decisions, meetings, members
     var id: Self { self }
@@ -219,6 +241,10 @@ final class DirectoryModel {
 
     func save(_ draft: DirectoryDraft, newID: UUID, note: String = "", noteID: UUID? = nil) async -> Bool {
         guard !busy else { return false }
+        if kind == .people && draft.team.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > 160 {
+            formError = "Название команды должно содержать не больше 160 символов."
+            return false
+        }
         let wantsNote = draft.id == nil && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if wantsNote && (!CaptureDraft(body: note).isValid || noteID == nil) {
             formError = "Проверьте длину заметки."

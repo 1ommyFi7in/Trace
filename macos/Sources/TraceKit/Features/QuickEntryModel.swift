@@ -12,7 +12,8 @@ final class QuickEntryModel {
             return entry.id == id && entry.kind == payload.kind && entry.body.utf8.elementsEqual(payload.body.utf8) &&
                 entry.isPrivate == payload.isPrivate && entry.projectId == payload.projectId &&
                 entry.ownerId == payload.ownerId && Set(entry.participants) == Set(payload.participants) &&
-                entry.parentId == nil && sameInstant(entry.dueAt, payload.dueAt) && entry.followUpAt == nil
+                entry.parentId == nil && sameInstant(entry.dueAt, payload.dueAt) && entry.followUpAt == nil &&
+                entry.durationMinutes == payload.durationMinutes
         }
 
         private func sameInstant(_ first: String?, _ second: String?) -> Bool {

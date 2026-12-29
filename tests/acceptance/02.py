@@ -100,7 +100,7 @@ def check_health(app, workspace, *, problem=None):
     status = app.request('health', 'health')
     require(status.get('profile') == 'test', 'health вернул неверный профиль')
     if problem is None:
-        require(status.get('connected') is True and status.get('schema') == 1
+        require(status.get('connected') is True and status.get('schema') == 3
                 and status.get('workspace') == workspace and 'error' not in status,
                 'health не подтвердил подключение, схему и нужное рабочее пространство')
     else:
@@ -176,7 +176,7 @@ def run():
                         'Некорректные метаданные hello')
                 health = app.reply('initial')
                 require(health.get('connected') is True and health.get('profile') == 'test'
-                        and health.get('schema') == 1 and health.get('workspace') == workspace,
+                        and health.get('schema') == 3 and health.get('workspace') == workspace,
                         'Два запроса не вернули правильные данные')
             check_locked(cluster)
             check_no_listener(app)
@@ -204,9 +204,9 @@ def run():
             app.reply('alive')
 
             database = cluster.state()['database']
-            cluster.sql('UPDATE public.trace_meta SET schema_version=2;', database)
+            cluster.sql('UPDATE public.trace_meta SET schema_version=4;', database)
             check_health(app, workspace, problem='INCOMPATIBLE_SCHEMA')
-            cluster.sql('UPDATE public.trace_meta SET schema_version=1;', database)
+            cluster.sql('UPDATE public.trace_meta SET schema_version=3;', database)
             check_health(app, workspace)
             cluster.compose('stop', 'db')
             try:

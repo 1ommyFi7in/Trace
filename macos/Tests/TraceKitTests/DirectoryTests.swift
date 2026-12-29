@@ -3,6 +3,68 @@ import XCTest
 @testable import TraceKit
 
 final class DirectoryTests: XCTestCase {
+    func testTeamDecodingFilteringAndLostResponseComparison() throws {
+        let legacy = Data(#"{"id":"00000000-0000-4000-8000-000000000001","name":"Анна","role":"Инженер"}"#.utf8)
+        let person = try JSONDecoder().decode(TracePerson.self, from: legacy)
+        XCTAssertEqual(person.team, "")
+        XCTAssertEqual(person.subtitle, "Инженер")
+        let team = Data(#"{"id":"00000000-0000-4000-8000-000000000002","name":"Анна","role":"Инженер","team":"Платформа"}"#.utf8)
+        let member = try JSONDecoder().decode(TracePerson.self, from: team)
+        XCTAssertEqual(member.subtitle, "Инженер · Платформа")
+        XCTAssertEqual(member.pickerLabel(in: [person, member]), "Анна · Инженер · Платформа")
+        let item = DirectoryItem.person(member)
+        var draft = DirectoryDraft(item)
+        XCTAssertEqual(draft.team, member.team)
+        draft.team = " Платформа "
+        XCTAssertTrue(draft.matchesCreated(item))
+        draft.team = "Продукт"
+        XCTAssertFalse(draft.matchesCreated(item))
+        var filters = DirectoryFilters(query: "  АННА ", role: "Инженер", team: "Платформа")
+        XCTAssertTrue(filters.matches(item))
+        XCTAssertFalse(filters.matches(.person(person)))
+        filters.query = "платформ"
+        XCTAssertTrue(filters.matches(item))
+        filters.role = "Аналитик"
+        XCTAssertFalse(filters.matches(item))
+        filters = DirectoryFilters()
+        XCTAssertFalse(filters.active)
+        XCTAssertTrue(filters.matches(.person(person)))
+    }
+
+    @MainActor
+    func testTeamIsSentOnCreateAndExplicitlyClearedOnEdit() async throws {
+        let script = #"""
+        field() { printf '%s' "$line" | /usr/bin/plutil -extract "$1" raw -o - -; }
+        while IFS= read -r line; do
+            id=$(field id) || exit 16
+            case "$(field method)" in
+                people.create)
+                    [ "$(field params.team)" = "Платформа" ] || exit 17
+                    card='{"id":"'"$(field params.id)"'","name":"Анна","role":"","team":"Платформа"}' ;;
+                people.update)
+                    value=$(field params.patch.team) || exit 18
+                    [ -z "$value" ] || exit 19
+                    card='{"id":"'"$(field params.id)"'","name":"Анна","role":""}' ;;
+                *) exit 20 ;;
+            esac
+            printf '{"v":1,"id":"%s","ok":true,"result":%s}\n' "$id" "$card"
+        done
+        """#
+        let client = CoreClient(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script])
+        let id = UUID()
+        var draft = DirectoryDraft()
+        draft.title = "Анна"
+        draft.team = "Платформа"
+        let saved = try await client.saveDirectoryItem(.people, draft: draft, newID: id)
+        draft = DirectoryDraft(saved)
+        XCTAssertEqual(draft.team, "Платформа")
+        draft.team = ""
+        let cleared = try await client.saveDirectoryItem(.people, draft: draft, newID: UUID())
+        XCTAssertEqual(cleared.id, id)
+        XCTAssertEqual(DirectoryDraft(cleared).team, "")
+        await client.close()
+    }
+
     @MainActor
     func testCardsOpenTheSameEntryAndCompletedScope() async throws {
         let script = #"""

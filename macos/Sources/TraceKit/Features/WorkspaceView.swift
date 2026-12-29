@@ -1,32 +1,27 @@
 import AppKit
+import Observation
 import SwiftUI
 
-struct WorkspaceSidebarLayout {
-    let showsGroups: Bool
-    let showsBrand: Bool
-    let compactRowHeight: CGFloat
-
-    init(height: CGFloat, rowCount: Int = WorkspaceSection.allCases.count) {
-        // Native sidebar rows take 40 points, with another 32 per group header.
-        let groupedHeight = CGFloat(rowCount) * 40 + CGFloat(WorkspaceSection.commonGroups.count) * 32 + 64
-        showsGroups = height >= groupedHeight
-        showsBrand = height >= groupedHeight + 60
-        // Allow for the window toolbar and the inset list's top and bottom margins.
-        compactRowHeight = min(28, max(24, floor((height - 80) / CGFloat(rowCount))))
-    }
+// A sheet can outlive the geometry pass that presented it.
+@MainActor @Observable private final class WorkspaceWindowSize {
+    var value = CGSize(width: 680, height: 380)
 }
 
 public struct WorkspaceView: View {
     @Bindable var model: WorkspaceModel
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var visibility: NavigationSplitViewVisibility = .all
+    @State private var keepsSidebar = false
+    @State private var sidebarReady = false
+    @State private var menuPresented = false
+    @State private var windowSize = WorkspaceWindowSize()
+    @State private var sidebarController = SidebarController()
     @State private var pendingEntry: EntryDestination?
     @State private var meetingDestination: MeetingDestination?
     @State private var confirmLinkedNavigation = false
-    @State private var entryOrigin: WorkspaceSection?
     @State private var pendingEntryOrigin: WorkspaceSection?
     @State private var paletteDestination: SearchDestination?
     @State private var pendingEntryScope: SharedSearchScope?
-    @State private var detailReveal = 0
 
     private struct SearchDestination {
         let item: SharedSearchItem
@@ -38,60 +33,116 @@ public struct WorkspaceView: View {
     }
 
     public var body: some View {
-        let page = detail
-        return GeometryReader { window in
-            workspace(detail: page)
+        GeometryReader { window in
+            workspace(size: window.size)
                 .frame(width: window.size.width, height: window.size.height)
+                .onChange(of: window.size, initial: true) { _, size in
+                    windowSize.value = size
+                }
         }
         .frame(minWidth: 680, minHeight: 380)
     }
 
-    private func workspace(detail: some View) -> some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            GeometryReader { geometry in
-                sidebar(height: geometry.size.height)
+    private var sidebarCountKey: OverviewModel.CountKey? {
+        guard (model.section ?? .overview) != .overview, let scope = model.sharedSearchScope else { return nil }
+        return OverviewModel.CountKey(scope: scope, revision: model.entryChange)
+    }
+
+    private func workspace(size: CGSize) -> some View {
+        let compact = size.width > 0 && size.width < 760
+        let narrow = size.width > 0 && size.width < 960
+        let rail = !keepsSidebar && !compact && narrow
+        let hidden = visibility == .detailOnly
+        let showsMenu = compact && hidden
+        let showsToggle = !showsMenu || keepsSidebar
+        let pathItem = customPathItem
+        let condensed = size.width < 960 && !hidden && !rail
+        let columns = Binding<NavigationSplitViewVisibility>(
+            get: { visibility },
+            set: { value in
+                // The native menu and the toolbar both write through this binding.
+                guard value != .automatic, value != visibility, sidebarReady else { return }
+                visibility = value
+                keepsSidebar = true
             }
-            .navigationSplitViewColumnWidth(min: 198, ideal: 218, max: 280)
+        )
+        return NavigationSplitView(columnVisibility: columns) {
+            GeometryReader { geometry in
+                WorkspaceNavigation(model: model, height: geometry.size.height)
+            }
+            .navigationSplitViewColumnWidth(min: 198, ideal: 224, max: 280)
             .toolbar(removing: .sidebarToggle)
-            .background(SidebarCollapsePolicy().accessibilityHidden(true))
+            .background(SidebarCollapsePolicy(sidebar: sidebarController).accessibilityHidden(true))
         } detail: {
             // Measure the column independently of the editor's current one- or two-pane layout.
             GeometryReader { geometry in
-                detail.frame(width: geometry.size.width, height: geometry.size.height)
+                // AppKit reserves at least 140 points for a native sidebar.
+                // Keep the detail view at a stable identity around the compact column.
+                let railWidth: CGFloat = rail ? 64 : 0
+                HStack(spacing: 0) {
+                    if rail {
+                        WorkspaceNavigation(model: model, height: geometry.size.height, rail: true)
+                            .frame(width: railWidth)
+                    }
+                    // Resolve the selection here. A page captured by the outer
+                    // geometry pass can outlive a sidebar click during startup.
+                    detail
+                        .id(model.section ?? .overview)
+                        .frame(width: max(0, geometry.size.width - railWidth), height: geometry.size.height)
+                        .clipped()
+                        .smokeRenderedLabel("workspace-content")
+                }
             }
             .navigationSplitViewColumnWidth(min: 400, ideal: 730)
+            .toolbar(removing: pathItem)
+            .background(SidebarCollapsePolicy(sidebar: sidebarController).accessibilityHidden(true))
             .smokeRenderedLabel("workspace-detail")
         }
         .navigationSplitViewStyle(.balanced)
-        .tint(TraceTheme.accent)
+        .onChange(of: narrow, initial: true) { _, isNarrow in
+            if !keepsSidebar { visibility = isNarrow ? .detailOnly : .all }
+        }
+        .task {
+            // AppKit reports provisional split positions while installing its delegate.
+            await Task.yield()
+            sidebarReady = true
+        }
+        .task(id: sidebarCountKey) {
+            if (model.section ?? .overview) != .overview { await model.overview.updateCount(sidebarCountKey) }
+        }
+        .tint(colorScheme == .dark ? nil : model.controlTint)
+        .environment(\.traceControlTint, model.controlTint)
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
-                } label: {
-                    Label(sidebarTitle, systemImage: "sidebar.left")
-                        .labelStyle(.iconOnly)
-                        .smokeRenderedLabel("workspace-sidebar-toggle")
-                }
-                .help(sidebarTitle + " (⌃⌘S)")
-                .accessibilityLabel(sidebarTitle)
-                .accessibilityIdentifier("workspace-sidebar-toggle")
+            ToolbarItemGroup(placement: .navigation) {
+                historyButton("Назад", symbol: "chevron.left", shortcut: "⌘[", identifier: "workspace-back",
+                              target: model.backSection, action: model.goBack)
+                historyButton("Вперёд", symbol: "chevron.right", shortcut: "⌘]", identifier: "workspace-forward",
+                              target: model.forwardSection, action: model.goForward)
             }
-            ToolbarItemGroup(placement: .automatic) {
-                Button("Быстрый переход", systemImage: "command") {
-                    model.presentCommandPalette()
+            if pathItem != nil {
+                ToolbarItem(placement: .navigation) {
+                    let section = model.section ?? .overview
+                    HStack(spacing: TraceSpacing.inline) {
+                        if !condensed && (!showsMenu || !showsToggle) {
+                            Text(section.groupTitle).foregroundStyle(TraceTheme.muted)
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                        }
+                        Text(section.sidebarTitle).fontWeight(.semibold)
+                    }
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityElement(children: .combine)
+                    .smokeRenderedLabel("workspace-path")
                 }
-                .disabled(!model.canNavigateWorkspace)
-                .help("Быстрый переход (⌘K)")
-                .accessibilityIdentifier("workspace-command-palette")
-                Button("Общий поиск", systemImage: "magnifyingglass") {
-                    model.presentCommandPalette(shared: true)
-                }
-                .disabled(!model.canNavigateWorkspace)
-                .help("Общий поиск (⌘⇧F)")
-                .accessibilityIdentifier("workspace-shared-search")
+                .traceStandaloneToolbarItem()
             }
-            if model.isDevelopment {
+            #if compiler(>=6.2)
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.flexible)
+            }
+            #endif
+            if model.isDevelopment && size.width >= 960 {
                 ToolbarItem(placement: .automatic) {
                     Text("Trace Dev")
                         .font(.callout.weight(.medium))
@@ -99,28 +150,86 @@ public struct WorkspaceView: View {
                         .accessibilityLabel("Профиль разработки")
                 }
             }
-            if let section = model.section, section != .overview, section != .inbox {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.presentCommandPalette(shared: model.sharedSearchScope != nil)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                        if !condensed { Text("⌘ K").font(.system(size: 12, weight: .semibold)) }
+                    }
+                    .smokeRenderedLabel("workspace-command-palette")
+                }
+                .disabled(!model.canNavigateWorkspace)
+                .help("Поиск по Trace (⇧⌘F) и команды (⌘K)")
+                .accessibilityLabel("Поиск по Trace")
+                .accessibilityHint("Поиск по разделам и командам")
+                .accessibilityIdentifier("workspace-command-palette")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: model.openQuickEntry) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                        if !condensed { Text("Создать").font(.system(size: 12, weight: .semibold)) }
+                    }
+                    .smokeRenderedLabel("toolbar-quick-entry")
+                }
+                .traceAction(primary: true)
+                .disabled(model.importBusy || model.switchingDatabase)
+                .help("Новая запись (⌘N)")
+                .accessibilityLabel("Новая запись")
+                .accessibilityIdentifier("toolbar-quick-entry")
+            }
+            .traceStandaloneToolbarItem()
+            if showsToggle {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Новая запись", systemImage: "square.and.pencil", action: model.openQuickEntry)
-                        .disabled(model.importBusy || model.switchingDatabase)
-                        .help("Новая запись (⌘N)")
-                        .accessibilityIdentifier("toolbar-quick-entry")
+                    sidebarToggle(hidden: hidden)
+                }
+            }
+            if showsMenu {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        menuPresented.toggle()
+                    } label: {
+                        Label("Меню", systemImage: "sidebar.left")
+                            .labelStyle(.titleAndIcon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .smokeRenderedLabel("workspace-menu")
+                    }
+                    .disabled(!model.canNavigateWorkspace)
+                    .help("Разделы Trace")
+                    .accessibilityIdentifier("workspace-menu")
+                    .popover(isPresented: $menuPresented, arrowEdge: .top) {
+                        let height: CGFloat = 426
+                        WorkspaceNavigation(model: model, height: height,
+                                            close: { menuPresented = false },
+                                            showSidebar: {
+                                                menuPresented = false
+                                                toggleSidebar(hidden: true)
+                                            })
+                            .environment(\.traceControlTint, model.controlTint)
+                            .frame(width: 260, height: height)
+                            .onExitCommand { menuPresented = false }
+                    }
                 }
             }
         }
-        .onChange(of: model.section) { _, section in
-            if section != .inbox { entryOrigin = nil }
+        .onChange(of: showsMenu) { _, visible in
+            if !visible { menuPresented = false }
+        }
+        .onChange(of: model.inbox.selection) { _, _ in
+            model.entrySelectionChanged()
         }
         .sheet(isPresented: $model.commandPalettePresented, onDismiss: followPaletteSelection) {
-            TraceCommandPalette(model: model) { item in
+            TraceCommandPalette(model: model, availableSize: windowSize.value) { item in
                 if let scope = model.sharedSearchScope {
                     paletteDestination = SearchDestination(item: item, scope: scope)
                 }
             }
-            .tint(TraceTheme.accent)
+            .tint(colorScheme == .dark ? nil : model.controlTint)
         }
         .background {
-            SharedSearchShortcut {
+            SharedSearchShortcut(model: model) {
                 model.presentCommandPalette(shared: true)
             }
             .allowsHitTesting(false)
@@ -130,26 +239,46 @@ public struct WorkspaceView: View {
         .task { await model.startIfNeeded() }
         .confirmationDialog("Открыть другую запись без сохранения правок?", isPresented: $confirmLinkedNavigation) {
             Button("Отбросить правки", role: .destructive) {
-                if let pendingEntry, pendingEntryScope == nil || pendingEntryScope == model.sharedSearchScope {
-                    let origin = pendingEntryOrigin
+                if let pendingEntry, pendingEntryOrigin == model.section {
                     let scope = pendingEntryScope
-                    Task { await revealEntry(pendingEntry, origin: origin, scope: scope) }
+                    Task { await model.openLinkedEntry(pendingEntry, scope: scope, discardDraft: true) }
                 }
                 pendingEntry = nil
+                pendingEntryOrigin = nil
                 pendingEntryScope = nil
             }
             Button("Остаться", role: .cancel) {
                 pendingEntry = nil
+                pendingEntryOrigin = nil
                 pendingEntryScope = nil
             }
             .smokeRenderedLabel("shared-search-stay")
         }
     }
 
+    private var customPathItem: ToolbarDefaultItemKind? {
+        if #available(macOS 15, *) { return .title }
+        return nil
+    }
+
+    private func historyButton(_ title: String, symbol: String, shortcut: String, identifier: String,
+                               target: WorkspaceSection?, action: @escaping () -> Void) -> some View {
+        let label = target.map { "\(title) — \($0.title)" } ?? title
+        return Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .smokeRenderedLabel(identifier)
+        }
+        .disabled(!model.canNavigateWorkspace || target == nil)
+        .help("\(label) (\(shortcut))")
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+
     @ViewBuilder private var detail: some View {
         if model.section == .inbox {
             InboxView(inbox: model.inbox, openQuickEntry: model.openQuickEntry,
-                      returnAction: inboxReturn, detailReveal: detailReveal)
+                      returnAction: inboxReturn, detailReveal: model.detailReveal)
                 .disabled(model.switchingDatabase)
                 .navigationTitle("Входящие")
         } else if model.section == .focus {
@@ -163,16 +292,16 @@ public struct WorkspaceView: View {
         } else if model.section == .calendar {
             MeetingCalendarView(model: model, openEntry: { openLinkedEntry($0) },
                                 create: { startMeeting(.date($0)) },
-                                createAt: { startMeeting(.slot($0, $1)) })
+                                createAt: { startMeeting(.slot($0, $1, $2)) })
                 .navigationTitle(WorkspaceSection.calendar.title)
         } else if model.section == .people {
             DirectoryView(model: model.people, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
-                          startPersonMeeting: { startMeeting(.person($0)) }, detailReveal: detailReveal)
+                          startPersonMeeting: { startMeeting(.person($0)) }, detailReveal: model.detailReveal)
                 .navigationTitle("Люди")
         } else if model.section == .projects {
             DirectoryView(model: model.projects, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
                           startProjectMeeting: { startMeeting(.project($0)) },
-                          startPreparedMeeting: { startMeeting(.prepared($0, $1)) }, detailReveal: detailReveal)
+                          startPreparedMeeting: { startMeeting(.prepared($0, $1)) }, detailReveal: model.detailReveal)
                 .navigationTitle("Проекты")
         } else if model.section == .meetings {
             MeetingView(model: model.meetings, workspace: model, destination: $meetingDestination,
@@ -180,7 +309,7 @@ public struct WorkspaceView: View {
                 .navigationTitle(WorkspaceSection.meetings.title)
         } else if model.section == .quarter {
             QuarterView(model: model.quarter)
-                .navigationTitle("Итоги квартала")
+                .navigationTitle("Итоги и отчёты")
         } else if model.section == .personal && model.personalOpen {
             PersonalView(notes: model.personal, meetings: model.personalMeetings, quarter: model.personalQuarter,
                          close: model.closePersonal)
@@ -205,77 +334,57 @@ public struct WorkspaceView: View {
         let item = destination.item
         switch item.type {
         case .entry:
-            if model.inbox.selected?.id == item.id {
-                guard model.inbox.selected?.isPrivate == false else { return }
-                entryOrigin = nil
-                model.section = .inbox
-                detailReveal += 1
-            } else {
-                openLinkedEntry(EntryDestination(sharedID: item.id, completed: item.completed),
-                                scope: destination.scope)
-            }
+            openLinkedEntry(EntryDestination(sharedID: item.id, completed: item.completed),
+                            scope: destination.scope)
         case .person:
-            if model.people.selected?.id == item.id {
-                model.section = .people
-                detailReveal += 1
-            } else {
-                Task { await model.openLinkedPerson(item.id, scope: destination.scope) }
-            }
+            Task { await model.openLinkedPerson(item.id, scope: destination.scope) }
         case .project:
-            if model.projects.selected?.id == item.id {
-                model.section = .projects
-                detailReveal += 1
-            } else {
-                Task { await model.openLinkedProject(item.id, scope: destination.scope) }
-            }
+            Task { await model.openLinkedProject(item.id, scope: destination.scope) }
         }
     }
 
     private func openLinkedEntry(_ destination: EntryDestination, scope: SharedSearchScope? = nil) {
-        let origin = scope == nil ? model.section : nil
         if model.inbox.hasChanges && model.inbox.selection != destination.id {
             pendingEntry = destination
             pendingEntryScope = scope
-            pendingEntryOrigin = origin
+            pendingEntryOrigin = model.section
             confirmLinkedNavigation = true
-        } else if model.inbox.selection == destination.id && model.inbox.hasChanges {
-            entryOrigin = origin
-            model.section = .inbox
-            detailReveal += 1
         } else {
-            Task { await revealEntry(destination, origin: origin, scope: scope) }
-        }
-    }
-
-    private func revealEntry(_ destination: EntryDestination, origin: WorkspaceSection?, scope: SharedSearchScope?) async {
-        await model.openLinkedEntry(destination, scope: scope)
-        if model.section == .inbox, model.inbox.selection == destination.id {
-            entryOrigin = origin
+            Task { await model.openLinkedEntry(destination, scope: scope) }
         }
     }
 
     private var inboxReturn: InboxView.ReturnAction? {
-        switch entryOrigin {
+        guard let origin = model.entryOrigin else { return nil }
+        let title: String
+        let destination: String
+        switch origin.section {
         case .overview:
-            return InboxView.ReturnAction(title: "В обзор",
-                                          hint: "Вернуться в обзор. Черновик останется в редакторе.",
-                                          identifier: "inbox-return") {
-                model.section = .overview
-            }
+            title = "В обзор"
+            destination = "в обзор"
         case .planner:
-            return InboxView.ReturnAction(title: "В планировщик",
-                                          hint: "Вернуться к срокам. Черновик останется в редакторе.",
-                                          identifier: "inbox-return-planner") {
-                model.section = .planner
-            }
+            title = "В планировщик"
+            destination = "к срокам"
         case .calendar:
-            return InboxView.ReturnAction(title: "В календарь",
-                                          hint: "Вернуться к выбранной дате. Черновик останется в редакторе.",
-                                          identifier: "inbox-return-calendar") {
-                model.section = .calendar
-            }
+            title = "В календарь"
+            destination = "к выбранной дате"
+        case .focus:
+            title = "В фокус"
+            destination = "в раздел «Фокус»"
+        case .people:
+            title = "К человеку"
+            destination = "к карточке человека"
+        case .projects:
+            title = "К проекту"
+            destination = "к карточке проекта"
         default:
             return nil
+        }
+        let identifier = origin.section == .overview ? "inbox-return" : "inbox-return-" + origin.section.rawValue
+        return InboxView.ReturnAction(title: title,
+                                     hint: "Вернуться \(destination). Черновик останется в редакторе.",
+                                     identifier: identifier) {
+            model.returnFromEntry(origin)
         }
     }
 
@@ -292,123 +401,89 @@ public struct WorkspaceView: View {
         Task { await model.openLinkedProject(id) }
     }
 
-    private var sidebarTitle: String {
-        columnVisibility == .detailOnly ? "Показать боковую панель" : "Скрыть боковую панель"
-    }
-
-    @ViewBuilder private func sidebar(height: CGFloat) -> some View {
-        let layout = WorkspaceSidebarLayout(height: height)
-        if layout.showsGroups {
-            sidebarList(layout: layout)
-                .listStyle(.sidebar)
-        } else {
-            sidebarList(layout: layout)
-                .listStyle(.inset)
-                .scrollContentBackground(.hidden)
-                .controlSize(.small)
-                .font(.callout)
-                .environment(\.defaultMinListRowHeight, layout.compactRowHeight)
-                .listRowInsets(EdgeInsets(top: 2, leading: TraceSpacing.inline,
-                                          bottom: 2, trailing: TraceSpacing.inline))
+    private func sidebarToggle(hidden: Bool) -> some View {
+        let title = hidden ? "Показать боковую панель" : "Скрыть боковую панель"
+        return Button {
+            toggleSidebar(hidden: hidden)
+        } label: {
+            Label(title, systemImage: "sidebar.left")
+                .labelStyle(.iconOnly)
+                .smokeRenderedLabel("workspace-sidebar-toggle")
         }
+        .help(title + " (⌃⌘S)")
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("workspace-sidebar-toggle")
     }
 
-    private func sidebarList(layout: WorkspaceSidebarLayout) -> some View {
-        let titles = ["Рабочий день", "Связи и коллекции", "Инструменты"]
-        return List(selection: $model.section) {
-            if layout.showsBrand {
-                sidebarBrand
-                    .selectionDisabled()
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(WorkspaceSection.commonGroups.indices, id: \.self) { index in
-                if layout.showsGroups {
-                    Section(titles[index]) { sidebarRows(index) }
-                } else {
-                    sidebarRows(index)
-                }
-            }
-        }
-        .tint(nil)
-        .disabled(model.importBusy || model.switchingDatabase || model.planner.saving)
-        .smokeRenderedLabel("workspace-sidebar")
+    private func toggleSidebar(hidden: Bool) {
+        keepsSidebar = true
+        sidebarController.applyPolicy()
+        visibility = hidden ? .all : .detailOnly
     }
-
-    @ViewBuilder private func sidebarRows(_ index: Int) -> some View {
-        ForEach(WorkspaceSection.commonGroups[index]) { sidebarRow($0) }
-        if index == 1 {
-            if model.personalOpen {
-                sidebarRow(.personal)
-            } else {
-                Button(action: model.revealPersonal) { sidebarLabel(.personal) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Открыть личный раздел")
-                    .accessibilityIdentifier("personal")
-                    .smokeRenderedLabel("sidebar-personal")
-                    .help(WorkspaceSection.personal.hint)
-                    .listRowSeparator(.hidden)
-            }
-        }
-    }
-
-    private func sidebarRow(_ section: WorkspaceSection) -> some View {
-        sidebarLabel(section)
-            .tag(section)
-            .accessibilityIdentifier(section.rawValue)
-            .smokeRenderedLabel("sidebar-" + section.rawValue)
-            .help(section.hint)
-            .listRowSeparator(.hidden)
-    }
-
-    private var sidebarBrand: some View {
-        HStack(spacing: TraceSpacing.inline) {
-            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.tint)
-                .frame(width: TraceSpacing.iconRail)
-                .accessibilityHidden(true)
-            Text("Trace").font(.title2.weight(.semibold))
-        }
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .smokeRenderedLabel("sidebar-brand")
-    }
-
-    private func sidebarLabel(_ section: WorkspaceSection) -> some View {
-        HStack(spacing: TraceSpacing.inline) {
-            Image(systemName: section.symbol)
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(model.section == section ? Color.primary : Color.secondary)
-                .frame(width: TraceSpacing.iconRail)
-                .accessibilityHidden(true)
-            Text(section.title)
-                .fontWeight(model.section == section ? .semibold : .regular)
-                .fixedSize(horizontal: false, vertical: true)
-                .smokeRenderedLabel("sidebar-text:" + section.rawValue)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityHint(section.hint)
-    }
-
 }
 
-// Keep the window width fixed when the native sidebar expands or collapses.
-private struct SidebarCollapsePolicy: NSViewRepresentable {
-    func makeNSView(context: Context) -> Anchor { Anchor() }
+private extension ToolbarContent {
+    @ToolbarContentBuilder func traceStandaloneToolbarItem() -> some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
 
-    func updateNSView(_ view: Anchor, context: Context) {}
+private final class SidebarController {
+    weak var controller: NSSplitViewController?
+
+    @MainActor func applyPolicy() {
+        guard let item = controller?.splitViewItems.first(where: { $0.behavior == .sidebar }),
+              item.collapseBehavior != .useConstraints else { return }
+        item.collapseBehavior = .useConstraints
+    }
+}
+
+// Keep the native controller available even while the sidebar itself is collapsed.
+private struct SidebarCollapsePolicy: NSViewRepresentable {
+    let sidebar: SidebarController
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.sidebar = sidebar
+        return anchor
+    }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.attach()
+    }
 
     final class Anchor: NSView {
+        weak var sidebar: SidebarController?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil else { return }
+            attach()
+            // SwiftUI can install the split delegate after attaching the hosting view.
+            DispatchQueue.main.async { [weak self] in self?.attach() }
+        }
+
+        override func layout() {
+            super.layout()
+            attach()
+        }
+
+        func attach() {
+            guard window != nil, let sidebar else { return }
             var ancestor = superview
             while let view = ancestor {
                 if let split = view as? NSSplitView,
                    let controller = split.delegate as? NSSplitViewController,
-                   let sidebar = controller.splitViewItems.first(where: { $0.behavior == .sidebar }) {
-                    sidebar.collapseBehavior = .useConstraints
+                   controller.splitViewItems.contains(where: { $0.behavior == .sidebar }) {
+                    sidebar.controller = controller
+                    sidebar.applyPolicy()
                     return
                 }
                 ancestor = view.superview
@@ -426,9 +501,15 @@ struct WorkspaceConnectionRecovery: View {
         VStack(alignment: .leading, spacing: TraceSpacing.related) {
             Text(message)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.healthProblem?.code == "DB_UNAVAILABLE" {
+            if model.healthProblem?.code == "DB_UPGRADE_REQUIRED" {
                 Text(model.isDevelopment
-                     ? "Откройте Docker. В Терминале из папки проекта выполните make dev, чтобы запустить базу Trace Dev."
+                     ? "В Терминале из папки проекта выполните task dev, затем повторите подключение."
+                     : "В разделе «Импорт и экспорт» нажмите «Обновить базу».")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.healthProblem?.code == "DB_UNAVAILABLE" {
+                Text(model.isDevelopment
+                     ? "Откройте Docker. В Терминале из папки проекта выполните task dev, чтобы запустить базу Trace Dev."
                      : "Откройте Docker и дождитесь его запуска. В разделе «Импорт и экспорт» можно запустить локальную базу.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -452,6 +533,7 @@ struct WorkspaceConnectionRecovery: View {
 }
 
 struct SharedSearchShortcut: NSViewRepresentable {
+    let model: WorkspaceModel
     let open: () -> Void
 
     static func matches(_ event: NSEvent) -> Bool {
@@ -461,11 +543,32 @@ struct SharedSearchShortcut: NSViewRepresentable {
         return event.keyCode == 3 && !character.unicodeScalars.allSatisfy(\.isASCII)
     }
 
+    // Resolve the workspace shortcut before AppKit's text editing commands.
+    // On Russian layouts the same keys can arrive as Х and Ъ instead of brackets.
+    enum HistoryDirection { case back, forward }
+
+    static func historyDirection(_ event: NSEvent) -> HistoryDirection? {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers == .command, let character = event.charactersIgnoringModifiers else { return nil }
+        if character == "[" { return .back }
+        if character == "]" { return .forward }
+        guard !character.unicodeScalars.allSatisfy(\.isASCII) else { return nil }
+        switch event.keyCode {
+        case 33: return .back
+        case 30: return .forward
+        default: return nil
+        }
+    }
+
     func makeNSView(context: Context) -> Monitor { Monitor() }
 
-    func updateNSView(_ view: Monitor, context: Context) { view.open = open }
+    func updateNSView(_ view: Monitor, context: Context) {
+        view.model = model
+        view.open = open
+    }
 
     final class Monitor: NSView {
+        weak var model: WorkspaceModel?
         var open: (() -> Void)?
         private var monitor: Any?
 
@@ -477,8 +580,22 @@ struct SharedSearchShortcut: NSViewRepresentable {
             // Resolve the exact modifier combination before list and text editor shortcuts.
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
-                      window.attachedSheet == nil, SharedSearchShortcut.matches(event) else { return event }
-                self.open?()
+                      window.attachedSheet == nil else { return event }
+                if SharedSearchShortcut.matches(event) {
+                    self.open?()
+                    return nil
+                }
+                guard let model = self.model, model.canNavigateWorkspace,
+                      (window.firstResponder as? NSTextView)?.isEditable != true,
+                      let direction = SharedSearchShortcut.historyDirection(event) else { return event }
+                switch direction {
+                case .back:
+                    guard model.backSection != nil else { return event }
+                    model.goBack()
+                case .forward:
+                    guard model.forwardSection != nil else { return event }
+                    model.goForward()
+                }
                 return nil
             }
         }

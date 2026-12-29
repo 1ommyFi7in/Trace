@@ -3,6 +3,21 @@ import XCTest
 @testable import TraceKit
 
 final class FocusCreationTests: XCTestCase {
+    func testEstimateCanBeClearedAndIsValidatedBeforeSubmission() throws {
+        var draft = FocusCreationDraft(kind: .action, body: "Проверка")
+        for value in ["0", "10081", "1.5", "час"] {
+            draft.estimateText = value
+            XCTAssertFalse(draft.valid)
+        }
+        draft.estimateText = "10080"
+        XCTAssertTrue(draft.valid)
+        XCTAssertEqual(draft.submission.durationMinutes, 10080)
+        draft.estimateText = ""
+        XCTAssertTrue(draft.valid)
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.submission)) as? [String: Any]
+        XCTAssertNil(payload?["durationMinutes"])
+    }
+
     func testTomorrowPreservesLocalTimeAcrossDSTAndKeepsFollowUp() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
         let parser = ISO8601DateFormatter()
@@ -28,6 +43,7 @@ final class FocusCreationTests: XCTestCase {
         draft.projectId = project
         draft.hasDue = true
         draft.hasFollowUp = true
+        draft.estimateText = "25"
         XCTAssertTrue(draft.valid)
         let data = try JSONEncoder().encode(draft.submission)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -38,6 +54,7 @@ final class FocusCreationTests: XCTestCase {
         XCTAssertEqual(payload["ownerId"] as? String, person.uuidString)
         XCTAssertNotNil(payload["dueAt"])
         XCTAssertNotNil(payload["followUpAt"])
+        XCTAssertEqual(payload["durationMinutes"] as? Int, 25)
     }
 
     func testFutureListDoesNotDuplicateActiveOrExposePrivateEntries() throws {

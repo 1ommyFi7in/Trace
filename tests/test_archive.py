@@ -2,7 +2,7 @@ import os,sys,unittest,zipfile,tempfile,json,uuid,time,subprocess
 from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from db import pack,unpack,Cluster,atomic,choose_test_port,main
+from db import pack,unpack,Cluster,atomic,choose_test_port,main,SCHEMA,storage_migrations
 
 class Archive(unittest.TestCase):
     def setUp(self):
@@ -145,12 +145,13 @@ class Archive(unittest.TestCase):
         def verify(_):
             os.environ.update(DOCKER_CONTEXT='changed', DOCKER_HOST='tcp://127.0.0.1:2375')
             cluster.compose('ps')
+            return SCHEMA, self.workspace
 
         with patch.dict(os.environ, dict(PATH=str(self.root), SYNTHETIC_LOG=str(log),
                                          DOCKER_CONTEXT='synthetic', DOCKER_HOST='unix:///other.sock',
                                          COMPOSE_ENV_FILES=str(self.root / '.env'))), \
                 patch('db.subprocess.check_output', return_value=endpoint + '\n') as inspect, \
-                patch.object(cluster, 'verify', side_effect=verify):
+                patch.object(cluster, 'verify_metadata', side_effect=verify):
             main(['up'], cluster_factory=lambda _: cluster)
             inspect.assert_called_once()
         self.assertEqual([json.loads(line) for line in log.read_text().splitlines()],
@@ -172,6 +173,19 @@ class Archive(unittest.TestCase):
         self.assertEqual(error.exception.returncode, 7)
         self.assertEqual(error.exception.stdout, b'synthetic output')
         self.assertEqual(error.exception.stderr, b'synthetic error')
+
+    def test_migration_timeout_only_applies_to_candidate_transaction(self):
+        cluster = Cluster('test', self.root)
+        with patch('db.subprocess.Popen') as popen:
+            process = popen.return_value.__enter__.return_value
+            process.returncode = 0
+            process.communicate.side_effect = [(b'f', None), (b'', None), (b't', None)]
+            storage_migrations.migrate_candidate(cluster, 'candidate', 1)
+            cluster.sql('SELECT true;', 'candidate', transaction=True)
+            calls = process.communicate.call_args_list
+            self.assertEqual([call.kwargs['timeout'] for call in calls], [60, 900, 60])
+            self.assertIn(b'CREATE INDEX entries_search_literal', calls[1].kwargs['input'])
+            self.assertIn('-1', popen.call_args_list[1].args[0])
 
     def test_compose_timeout_terminates_child_tree(self):
         cluster = Cluster('test', self.root)

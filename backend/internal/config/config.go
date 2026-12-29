@@ -30,7 +30,7 @@ type Profile struct {
 	Project           string
 	DockerPath        string
 	Clock             func() (time.Time, error)
-	TestSchemaV2      bool
+	TestSchemaV4      bool
 	TestMigrationFail bool
 	TestAutoFail      bool
 }

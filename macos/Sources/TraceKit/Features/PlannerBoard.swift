@@ -8,7 +8,7 @@ enum PlannerLane: String, CaseIterable, Identifiable {
         switch self {
         case .overdue: "Просрочено"
         case .today: "Сегодня"
-        case .later: "Позже"
+        case .later: "Предстоящие"
         case .undated: "Без срока"
         }
     }

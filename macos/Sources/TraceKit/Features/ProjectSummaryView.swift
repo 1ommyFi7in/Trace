@@ -3,14 +3,42 @@ import SwiftUI
 struct ProjectSummaryView: View {
     let model: DirectoryModel
     let openEntry: (EntryDestination) -> Void
+    let compact: Bool
+    let page: Bool
 
     var body: some View {
         if let summary = model.summary {
-            totals(summary)
-            Divider()
-            meeting(summary.nextMeeting)
-            Divider()
-            priorities(summary)
+            if page {
+                HStack(alignment: .top, spacing: TraceSpacing.panel) {
+                    VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                        totals(summary)
+                            .padding(TraceSpacing.section)
+                            .background(summary.overdue > 0 ? TraceTheme.warning.opacity(0.13) : TraceTheme.soft,
+                                        in: RoundedRectangle(cornerRadius: TraceRadius.panel))
+                        VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                            priorities(summary)
+                        }
+                        .tracePanel()
+                    }
+                    VStack(alignment: .leading, spacing: TraceSpacing.related) {
+                        Button("Участники проекта", systemImage: "person.2") {
+                            Task { await model.changeTab(.members) }
+                        }
+                        .traceAction()
+                        .disabled(model.busy)
+                        Divider()
+                        meeting(summary.nextMeeting)
+                    }
+                    .tracePanel()
+                    .frame(width: 310)
+                }
+            } else {
+                totals(summary)
+                Divider()
+                meeting(summary.nextMeeting)
+                Divider()
+                priorities(summary)
+            }
         } else if let error = model.relatedError {
             TraceNotice(message: error)
             Button("Повторить", systemImage: "arrow.clockwise", action: refresh)
@@ -30,7 +58,7 @@ struct ProjectSummaryView: View {
             count(summary.openActions, title: "Действия", marker: "action")
             count(summary.openWaiting, title: "Ожидания", marker: "waiting")
             count(summary.overdue, title: "Просрочено", marker: "overdue")
-                .foregroundStyle(summary.overdue > 0 ? Color.red : Color.primary)
+                .foregroundStyle(summary.overdue > 0 ? TraceTheme.danger : Color.primary)
             Button("Обновить сводку", systemImage: "arrow.clockwise", action: refresh)
                 .labelStyle(.iconOnly)
                 .help("Обновить сводку")
@@ -42,9 +70,11 @@ struct ProjectSummaryView: View {
     }
 
     private func count(_ value: Int, title: String, marker: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 4))
+                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        return layout {
             Text(value, format: .number)
-                .font(.title2.bold())
+                .font((compact ? Font.headline : .title2).bold())
                 .monospacedDigit()
                 .smokeRenderedLabel("project-summary-\(marker)-count:\(value)")
             Text(title).font(.callout).foregroundStyle(.secondary)
@@ -74,7 +104,7 @@ struct ProjectSummaryView: View {
     @ViewBuilder private func priorities(_ summary: ProjectSummary) -> some View {
         TraceChoiceRow {
             Text("В приоритете")
-                .font(.headline)
+                .font(.system(size: 17, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Button("Все открытые вопросы", systemImage: "arrow.right") {
                 Task { await model.changeTab(.open) }
@@ -111,7 +141,7 @@ struct ProjectSummaryView: View {
         TraceChoiceRow {
             if let date = projectDisplayDate(item.dueAt) {
                 Text("\(overdue ? "Просрочено" : "Срок") \(date)")
-                    .foregroundStyle(overdue ? Color.red : Color.secondary)
+                    .foregroundStyle(overdue ? TraceTheme.danger : TraceTheme.muted)
                     .smokeRenderedLabel("project-summary-due:" + date)
             } else {
                 Text("Без срока")
@@ -137,7 +167,7 @@ struct ProjectSummaryView: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title.isEmpty ? presentation.title : title)
-                        .font(.body.weight(.medium))
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(2)
                     details()
                         .font(.callout)
@@ -149,7 +179,7 @@ struct ProjectSummaryView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
-            .padding(.vertical, TraceSpacing.inline)
+            .padding(.vertical, compact ? 4 : TraceSpacing.related)
             .padding(.trailing, 5)
             .contentShape(Rectangle())
         }

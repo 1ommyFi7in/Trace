@@ -45,14 +45,63 @@ struct MeetingActionDraft: Identifiable, Sendable {
     let id = UUID()
     var body = ""
     var ownerId: UUID?
+    var estimateText = ""
 
     var canonicalBody: String { TraceMarkdown.canonicalSource(body) }
+    var durationMinutes: Int? { Int(estimateText) }
+    var validEstimate: Bool { MeetingTiming.validInput(estimateText) }
+    var isEmpty: Bool { body.isEmpty && ownerId == nil && estimateText.isEmpty }
+}
+
+enum MeetingType: String, CaseIterable, Identifiable, Sendable {
+    case oneOnOne, project, retro, planning
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .oneOnOne: "1:1"
+        case .project: "Проектная"
+        case .retro: "Ретроспектива"
+        case .planning: "Планирование"
+        }
+    }
+}
+
+enum MeetingTiming {
+    static let durationRange = 1...10080
+
+    static func validInput(_ text: String) -> Bool {
+        text.isEmpty || (Int(text).map(durationRange.contains) ?? false)
+    }
+
+    static func end(start: Date, minutes: Int?) -> Date? {
+        guard let minutes, durationRange.contains(minutes) else { return nil }
+        return start.addingTimeInterval(TimeInterval(minutes * 60))
+    }
+
+    static func label(start: Date, minutes: Int?, zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.timeZone = zone
+        let end = end(start: start, minutes: minutes)
+        let changesOffset = end.map { zone.secondsFromGMT(for: start) != zone.secondsFromGMT(for: $0) } ?? false
+        let clock = changesOffset ? "HH:mm xxx" : "HH:mm"
+        formatter.dateFormat = clock
+        let beginning = formatter.string(from: start)
+        guard let end else { return beginning }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        if !calendar.isDate(start, inSameDayAs: end) { formatter.dateFormat = "d MMM, " + clock }
+        return beginning + "–" + formatter.string(from: end)
+    }
 }
 
 struct MeetingDraft: Sendable {
     let id = UUID()
     var body = ""
     var dueAt: Date?
+    var durationMinutes: Int?
+    var meetingType: String?
     var isProjectMeeting = false
     var projectId: UUID?
     var otherPeople: Set<UUID> = []
@@ -60,8 +109,10 @@ struct MeetingDraft: Sendable {
 
     var canSave: Bool {
         !TraceMarkdown.canonicalSource(body).isEmpty &&
+            (durationMinutes.map(MeetingTiming.durationRange.contains) ?? true) &&
+            (meetingType.map { MeetingType(rawValue: $0) != nil } ?? true) &&
             (!isProjectMeeting || (projectId != nil && !otherPeople.isEmpty)) &&
-            actions.allSatisfy { !$0.canonicalBody.isEmpty }
+            actions.allSatisfy { !$0.canonicalBody.isEmpty && $0.validEstimate }
     }
 }
 
@@ -121,9 +172,11 @@ private struct MeetingHeader: Encodable, Sendable {
     let isPrivate: Bool
     let projectId: UUID?
     let dueAt: String?
+    let durationMinutes: Int?
+    let meetingType: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, body, participants, projectId, dueAt
+        case id, body, participants, projectId, dueAt, durationMinutes, meetingType
         case isPrivate = "private"
     }
 }
@@ -132,6 +185,7 @@ private struct MeetingActionInput: Encodable, Sendable {
     let id: UUID
     let body: String
     let ownerId: UUID?
+    let durationMinutes: Int?
 }
 
 private struct MeetingParams: Encodable, Sendable {
@@ -157,8 +211,12 @@ extension CoreClient {
             "meeting.createWithActions",
             params: MeetingParams(
                 meeting: MeetingHeader(id: draft.id, body: draft.body, participants: ordered, isPrivate: isPrivate,
-                                       projectId: draft.projectId, dueAt: LinkedEntryCreation.dateString(draft.dueAt)),
-                actions: draft.actions.map { MeetingActionInput(id: $0.id, body: $0.canonicalBody, ownerId: $0.ownerId) }
+                                       projectId: draft.projectId, dueAt: LinkedEntryCreation.dateString(draft.dueAt),
+                                       durationMinutes: draft.durationMinutes, meetingType: draft.meetingType),
+                actions: draft.actions.map {
+                    MeetingActionInput(id: $0.id, body: $0.canonicalBody, ownerId: $0.ownerId,
+                                       durationMinutes: $0.durationMinutes)
+                }
             )
         )
     }

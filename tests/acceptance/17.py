@@ -138,7 +138,7 @@ def backup_before_apply(importer, plan, options):
     dump = importer.root / "before.dump"
     manifest = unpack(copies[0], dump)
     database = importer.cluster.state()["database"]
-    require(manifest["workspace"] == importer.cluster.verify(database) and manifest["schema"] == 1,
+    require(manifest["workspace"] == importer.cluster.verify(database) and manifest["schema"] == 3,
             "Копия относится к другой схеме или рабочему пространству")
     newdb = importer.cluster.newdb()
     try:
@@ -218,6 +218,18 @@ def check_repeats(importer, binary, options, meeting):
     importer.call(*options, "--apply", repeat["fingerprint"])
     require(snapshot(importer.cluster) == after and len(list(importer.backups.glob("*.tracebackup"))) == 1,
             "Точный повтор изменил базу или создал ещё одну копию")
+    cluster = importer.cluster
+    database = cluster.state()["database"]
+    require(cluster.sql("SELECT bool_and(team = '') FROM public.people;", database) == "t",
+            "Импорт не применил пустую команду для старых карточек")
+    cluster.sql(f"UPDATE public.entries SET duration_minutes=25 WHERE id='{meeting['id']}';", database)
+    try:
+        changed = importer.call(*options)
+        require(changed["changes"]["entries"]["conflict"] > 0 and changed["fingerprint"] is None,
+                "Изменение длительности встречи не распознано как конфликт")
+    finally:
+        cluster.sql(f"UPDATE public.entries SET duration_minutes=NULL WHERE id='{meeting['id']}';", database)
+    require(snapshot(cluster) == after, "Проверка изменения длительности затронула другие значения")
     source = importer.vault / MEETING
     contents = source.read_bytes()
     new_page = source.parent / "2025-02-02-Синтетический повтор.md"
@@ -249,8 +261,6 @@ def check_repeats(importer, binary, options, meeting):
     require(snapshot(importer.cluster) == edited, "Импорт перезаписал ручную правку в Trace")
 
     # The action is a leaf and can disappear after preview, removing the only conflict.
-    cluster = importer.cluster
-    database = cluster.state()["database"]
     action_id = action["id"]
     cluster.sql(f"DELETE FROM public.entries WHERE id = '{action_id}'::uuid;", database)
     without_action = snapshot(cluster)

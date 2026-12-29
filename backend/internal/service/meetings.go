@@ -67,7 +67,7 @@ func parseMeeting(params fields) (store.MeetingEntry, []store.MeetingEntry, erro
 	}
 	for key := range header {
 		switch key {
-		case "id", "body", "participants", "projectId", "private", "dueAt":
+		case "id", "body", "participants", "projectId", "private", "dueAt", "durationMinutes", "meetingType":
 		default:
 			return meeting, nil, store.ErrEntryInvalid
 		}
@@ -95,7 +95,7 @@ func parseMeeting(params fields) (store.MeetingEntry, []store.MeetingEntry, erro
 		}
 		for key := range action {
 			switch key {
-			case "id", "body", "kind", "ownerId", "participants", "dueAt", "followUpAt":
+			case "id", "body", "kind", "ownerId", "participants", "dueAt", "followUpAt", "durationMinutes":
 			default:
 				return meeting, nil, store.ErrEntryInvalid
 			}

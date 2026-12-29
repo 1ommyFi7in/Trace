@@ -23,17 +23,18 @@ struct MeetingCalendarExportView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            TraceSectionHeading("Экспорт в iCalendar", symbol: "calendar", tint: .indigo)
+            Text("Экспорт в iCalendar").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text("В файл .ics попадут только названия и время общих встреч с назначенной датой. Откройте файл в «Календаре», чтобы добавить события.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(TraceTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
+            Divider()
             row(date, export: day, name: dayFile, marker: "calendar-export-day")
             Divider()
             row(monthName, export: month, name: monthFile, marker: "calendar-export-month")
             if let error { TraceNotice(message: error) }
             HStack {
                 Spacer()
-                Button("Закрыть") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Закрыть") { dismiss() }.traceAction().keyboardShortcut(.cancelAction)
             }
         }
         .padding(TraceSpacing.section)

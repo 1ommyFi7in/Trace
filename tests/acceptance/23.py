@@ -217,7 +217,7 @@ def run(args):
             expected = check_rpc(client)
             check_timeout(client, cluster, expected)
             health = client.request('health')
-            require(health['database'] == database and health['schema'] == 1, 'Изменились база или схема')
+            require(health['database'] == database and health['schema'] == 3, 'Изменились база или схема')
             if not args.rpc_only:
                 seed_card(client, files)
             path = client.request('backup.export', directory=str(files))['path']

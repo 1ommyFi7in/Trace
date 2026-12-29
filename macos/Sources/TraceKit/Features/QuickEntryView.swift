@@ -27,7 +27,9 @@ public struct QuickEntryView: View {
         @Bindable var draft = draft
         VStack(alignment: .leading, spacing: TraceSpacing.related) {
             HStack {
-                TraceSectionHeading("Новая запись", symbol: "square.and.pencil", tint: .indigo)
+                Text("Быстрая запись")
+                    .font(.system(size: 23, weight: .semibold)).tracking(-0.5)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Шаблоны…", systemImage: "doc.on.doc") {
                     guard let scope = templateScope else { return }
@@ -37,9 +39,13 @@ public struct QuickEntryView: View {
                 .disabled(templateScope == nil)
                 .smokeRenderedLabel("quick-entry-templates")
             }
+            Text("Пишите обычным языком или используйте Markdown.")
+                .font(.callout)
+                .foregroundStyle(TraceTheme.muted)
+            Divider()
             TraceMarkdownEditor(text: $draft.draft.body, label: "Текст новой записи",
                                 minHeight: 114, focus: .constant(true),
-                                accessibilityID: "quick-entry-text", placeholder: "Что нужно запомнить?",
+                                accessibilityID: "quick-entry-text", placeholder: "Завтра в 15:00 обсудить с командой запуск проекта",
                                 onEscape: close)
                 .id(editorSession)
                 .disabled(draft.saving || draft.awaitingConfirmation)
@@ -53,6 +59,10 @@ public struct QuickEntryView: View {
                     .disabled(draft.saving || draft.awaitingConfirmation)
             } else if draft.parser?.failed == true && !draft.awaitingConfirmation {
                 Text("Разбор недоступен. Можно сохранить текст.").font(.caption).foregroundStyle(.secondary)
+            }
+            if draft.draft.supportsEstimate {
+                EntryEstimateField(text: $draft.draft.estimateText, marker: "quick-entry-estimate")
+                    .disabled(draft.saving || draft.awaitingConfirmation)
             }
             if let error = draft.error {
                 TraceNotice(message: error)
@@ -71,7 +81,7 @@ public struct QuickEntryView: View {
             }
         }
         .padding(TraceSpacing.section)
-        .traceSectionBackground()
+        .background(TraceTheme.paper)
         .frame(minWidth: 430, minHeight: 265)
         .onAppear { editorSession = UUID() }
         // Проверка соединения и резервное копирование временно блокируют действия.

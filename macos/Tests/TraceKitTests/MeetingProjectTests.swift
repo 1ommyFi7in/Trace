@@ -3,6 +3,25 @@ import XCTest
 @testable import TraceKit
 
 final class MeetingProjectTests: XCTestCase {
+    func testActionEstimateValidationAndClearing() {
+        var draft = MeetingDraft(body: "Обсуждение", durationMinutes: 45,
+                                 actions: [MeetingActionDraft(body: "Проверка")])
+        for value in ["0", "-1", "10081", "2.5", "Текст"] {
+            draft.actions[0].estimateText = value
+            XCTAssertFalse(draft.canSave)
+        }
+        for value in ["1", "10080"] {
+            draft.actions[0].estimateText = value
+            XCTAssertTrue(draft.canSave)
+            XCTAssertEqual(draft.actions[0].durationMinutes, Int(value))
+        }
+        draft.actions[0].estimateText = ""
+        XCTAssertTrue(draft.canSave)
+        XCTAssertNil(draft.actions[0].durationMinutes)
+        XCTAssertEqual(draft.durationMinutes, 45)
+        XCTAssertFalse(MeetingActionDraft(estimateText: "30").isEmpty)
+    }
+
     func testPreparedProjectMeetingCanBeScheduledAndCleared() throws {
         let id = UUID()
         let body = "# Повестка\n\n- Проверить макеты"
@@ -55,10 +74,13 @@ final class MeetingProjectTests: XCTestCase {
                     if [ "$(field params.meeting.body)" = 'Atlas review' ]; then
                         [ "$(field params.meeting.projectId)" = "$q" ] || exit 21
                         [ "$(field params.meeting.participants.1)" = "$b" ] || exit 22
+                        [ "$(field params.meeting.durationMinutes)" = 45 ] || exit 29
+                        [ "$(field params.actions.0.durationMinutes)" = 20 ] || exit 30
                     else
                         [ "$(field params.meeting.body)" = 'One-to-one' ] || exit 23
                         ! field params.meeting.projectId || exit 24
                         ! field params.meeting.participants.1 || exit 25
+                        ! field params.actions.0.durationMinutes || exit 31
                     fi
                     [ "$(field params.actions.0.body)" = 'Send notes' ] || exit 26
                     [ "$(field params.actions.0.ownerId)" = "$a" ] || exit 27
@@ -92,7 +114,8 @@ final class MeetingProjectTests: XCTestCase {
         draft.body = "Atlas review"
         draft.isProjectMeeting = true
         draft.projectId = project.id
-        draft.actions = [MeetingActionDraft(body: " Send notes ", ownerId: person)]
+        draft.durationMinutes = 45
+        draft.actions = [MeetingActionDraft(body: " Send notes ", ownerId: person, estimateText: "20")]
         XCTAssertFalse(model.canCreate(draft))
         draft.otherPeople = [other, person]
         XCTAssertNil(model.person)
@@ -105,6 +128,7 @@ final class MeetingProjectTests: XCTestCase {
         XCTAssertNil(model.person)
         await model.select(person)
         draft = MeetingDraft(body: "One-to-one", actions: draft.actions)
+        draft.actions[0].estimateText = ""
         let oneToOne = await model.create(draft)
         XCTAssertTrue(oneToOne, model.formError ?? "")
         await client.close()

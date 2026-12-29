@@ -3,16 +3,41 @@ import SwiftUI
 struct EntryLinksEditor: View {
     let inbox: InboxModel
     let entry: TraceEntry
+    var expansionRequest = 0
     @State private var showPeople = false
 
     private var resources: EntryResources { inbox.resources }
+
+    private func durations(_ selected: Int?) -> [Int] {
+        var values = [15, 30, 45, 60, 90, 120, 180, 240, 300, 360, 420, 480]
+        if let selected, !values.contains(selected) { values.append(selected) }
+        return values.sorted()
+    }
 
     var body: some View {
         DisclosureGroup("Тип записи и связи", isExpanded: $showPeople) {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 Picker("Тип", selection: Binding(get: { inbox.links?.kind ?? entry.kind },
-                                                 set: { inbox.links?.kind = $0 })) {
+                                                 set: { inbox.links?.changeKind($0) })) {
                     ForEach(kinds, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+                }
+                if let links = inbox.links, links.supportsDuration {
+                    if links.kind == "meeting" {
+                        Picker("Формат", selection: Binding(get: { inbox.links?.meetingType },
+                                                          set: { inbox.links?.meetingType = $0 })) {
+                            Text("Не указан").tag(String?.none)
+                            ForEach(MeetingType.allCases) { Text($0.title).tag(Optional($0.rawValue)) }
+                        }
+                    }
+                    Picker(links.kind == "meeting" ? "Длительность" : "Оценка",
+                           selection: Binding(get: { inbox.links?.durationMinutes },
+                                              set: { inbox.links?.durationMinutes = $0 })) {
+                        Text("Не указана").tag(Int?.none)
+                        ForEach(durations(links.durationMinutes), id: \.self) { value in
+                            Text(value.isMultiple(of: 60) ? "\(value / 60) ч" : "\(value) мин").tag(Optional(value))
+                        }
+                    }
+                    .smokeRenderedLabel("entry-duration")
                 }
                 Picker("Проект", selection: Binding(get: { inbox.links?.projectID }, set: { inbox.links?.projectID = $0 })) {
                     Text("Без проекта").tag(UUID?.none)
@@ -77,6 +102,7 @@ struct EntryLinksEditor: View {
         .onChange(of: showPeople) { _, opened in
             if opened { Task { await resources.loadCatalog() } }
         }
+        .onChange(of: expansionRequest) { _, _ in showPeople = true }
         .disabled(inbox.busy || resources.busy)
     }
 

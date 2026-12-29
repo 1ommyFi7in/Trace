@@ -45,7 +45,7 @@ MULTI_OWNER = re.compile(r"[,;&/]|\s+(?:и|and)\s+", re.I)
 ARROW = re.compile(r"\s*(?:→|←|->|<-)\s*")
 DASH = re.compile(r"\s+[–—-]\s+")
 RPC_CODES = set("BAD_REQUEST UNSUPPORTED_VERSION UNKNOWN_METHOD DB_UNAVAILABLE NOT_FOUND VALIDATION "
-                "CONFLICT BUSY INCOMPATIBLE_SCHEMA BAD_ARCHIVE IO CANCELLED INTERNAL".split())
+                "CONFLICT BUSY INCOMPATIBLE_SCHEMA DB_UPGRADE_REQUIRED BAD_ARCHIVE IO CANCELLED INTERNAL".split())
 
 
 class ImportError(Exception):
@@ -510,7 +510,7 @@ def checked_health(client, profile):
         raise ImportError("Выбранное локальное хранилище недоступно.")
     workspace = state.get("workspace")
     if (not isinstance(workspace, str) or not UUID.fullmatch(workspace) or
-            state.get("schema") != 1):
+            state.get("schema") != 3):
         raise ImportError("Ядро вернуло несовместимую схему или неверное пространство.")
     return state
 

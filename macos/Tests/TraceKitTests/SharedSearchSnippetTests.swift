@@ -2,6 +2,23 @@ import XCTest
 @testable import TraceKit
 
 final class SharedSearchSnippetTests: XCTestCase {
+    func testFilterShortcutsOnlyReplaceAnExplicitLeadingType() {
+        let source = #"  ТИП:задача   "План запуска" -черновик"#
+        XCTAssertEqual(SharedSearchFilter.leading(in: source), .action)
+        XCTAssertEqual(SharedSearchFilter.meeting.applying(to: source), #"тип:встреча "План запуска" -черновик"#)
+        XCTAssertEqual(SharedSearchFilter.all.applying(to: source), #""План запуска" -черновик"#)
+        XCTAssertEqual(SharedSearchFilter.project.applying(to: "тип:особый"), "тип:проект тип:особый")
+        XCTAssertEqual(SharedSearchFilter.project.applying(to: ""), "тип:проект ")
+        XCTAssertEqual(SharedSearchFilter.removingLeadingFilter("Тип:человек"), "")
+    }
+
+    func testSearchSyntaxDoesNotObscureContext() {
+        let text = "Согласован план запуска приложения"
+        XCTAssertEqual(SharedSearchSnippet(text, query: #"тип:встреча "план запуска" -архив"#).match, "план запуска")
+        XCTAssertEqual(SharedSearchSnippet(text, query: "тип:проект запуска план").match, "запуска")
+        XCTAssertEqual(SharedSearchSnippet(text, query: #"-"план запуска" событие"#).match, "")
+    }
+
     func testMultilineMarkdownBringsLastLineMatchIntoView() {
         let source = "# Заголовок\n\n> Важное замечание\n\n- [ ] **сверить %_ вручную**"
         let snippet = SharedSearchSnippet(source, query: "%_")

@@ -16,9 +16,12 @@ public struct TraceEntry: Decodable, Sendable, Identifiable, Equatable {
     public let revision: Int64
     public let isPrivate: Bool
     public let goalResult: String?
+    public var durationMinutes: Int? = nil
+    public var meetingType: String? = nil
+    public var attachmentCount: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, body, projectId, ownerId, parentId, participants
+        case id, kind, body, projectId, ownerId, parentId, participants, durationMinutes, meetingType, attachmentCount
         case dueAt, followUpAt, doneAt, createdAt, updatedAt, revision, goalResult
         case isPrivate = "private"
     }
@@ -51,19 +54,27 @@ enum InboxStatus: String, CaseIterable, Identifiable, Codable, Sendable {
 struct CaptureDraft: Equatable, Sendable {
     var body = ""
     var isPrivate = false
-    var selection: EntrySelection?
+    var selection: EntrySelection? {
+        didSet {
+            if oldValue?.kind != selection?.kind { estimateText = "" }
+        }
+    }
+    var estimateText = ""
+
+    var supportsEstimate: Bool { selection?.kind == "action" || selection?.kind == "waiting" }
 
     func creation(id: UUID) -> LinkedEntryCreation {
         LinkedEntryCreation(id: id, kind: selection?.kind ?? "inbox", body: canonicalBody,
                             projectId: selection?.project?.id, ownerId: selection?.owner?.id,
                             participants: selection?.people.map(\.id) ?? [], dueAt: selection?.dueAt,
-                            isPrivate: isPrivate)
+                            durationMinutes: supportsEstimate ? Int(estimateText) : nil, isPrivate: isPrivate)
     }
 
     var canonicalBody: String { TraceMarkdown.canonicalSource(body) }
     var isValid: Bool {
         !canonicalBody.isEmpty && canonicalBody.utf8.count <= 16 * 1024 &&
-        !canonicalBody.utf8.contains(0)
+        !canonicalBody.utf8.contains(0) &&
+        (estimateText.isEmpty || (supportsEstimate && MeetingTiming.validInput(estimateText)))
     }
 }
 
@@ -78,6 +89,16 @@ struct EntryLinksDraft: Sendable, Equatable {
     var ownerID: UUID?
     var participantIDs: Set<UUID>
     var parentID: UUID?
+    var durationMinutes: Int?
+    var meetingType: String?
+    var supportsDuration: Bool { ["action", "waiting", "meeting"].contains(kind) }
+
+    mutating func changeKind(_ newKind: String) {
+        if (kind == "meeting") != (newKind == "meeting") { durationMinutes = nil }
+        kind = newKind
+        if !supportsDuration { durationMinutes = nil }
+        if kind != "meeting" { meetingType = nil }
+    }
 
     init(_ entry: TraceEntry) {
         kind = entry.kind
@@ -85,7 +106,13 @@ struct EntryLinksDraft: Sendable, Equatable {
         ownerID = entry.ownerId
         participantIDs = Set(entry.participants)
         parentID = entry.parentId
+        durationMinutes = entry.durationMinutes
+        meetingType = entry.meetingType
     }
+}
+
+enum InboxGroup: String, Encodable, Sendable {
+    case unassigned, attachments
 }
 
 struct EntryFilters: Encodable, Sendable {
@@ -95,9 +122,11 @@ struct EntryFilters: Encodable, Sendable {
     var projectId: UUID? = nil
     var personId: UUID? = nil
     var ownerId: UUID? = nil
+    var meetingItems: String? = nil
+    var inboxGroup: InboxGroup? = nil
 
     enum CodingKeys: String, CodingKey {
-        case kind, status, projectId, personId, ownerId
+        case kind, status, projectId, personId, ownerId, meetingItems, inboxGroup
         case isPrivate = "private"
     }
 }
@@ -126,7 +155,7 @@ private struct EntryMutationParams: Encodable, Sendable {
         let previousParent: UUID?
 
         enum CodingKeys: String, CodingKey {
-            case body, kind, projectId, ownerId, participants, parentId
+            case body, kind, projectId, ownerId, participants, parentId, durationMinutes, meetingType
             case isPrivate = "private"
         }
 
@@ -136,6 +165,8 @@ private struct EntryMutationParams: Encodable, Sendable {
             try object.encode(isPrivate, forKey: .isPrivate)
             if let links {
                 try object.encode(links.kind, forKey: .kind)
+                if links.supportsDuration { try object.encode(links.durationMinutes, forKey: .durationMinutes) }
+                if links.kind == "meeting" { try object.encode(links.meetingType, forKey: .meetingType) }
                 try object.encode(links.projectID, forKey: .projectId)
                 try object.encode(links.ownerID, forKey: .ownerId)
                 try object.encode(links.participantIDs.sorted { $0.uuidString < $1.uuidString }, forKey: .participants)
@@ -176,12 +207,25 @@ extension CoreClient: CaptureAPI {
                                   params: EntriesListParams(filters: .init(status: .open), cursor: cursor, limit: 100))
     }
 
-    func inboxPage(status: InboxStatus, isPrivate: Bool, cursor: String?) async throws -> InboxPage {
-        try await relatedEntries(.init(kind: "inbox", status: status, isPrivate: isPrivate), cursor: cursor)
+    func inboxPage(status: InboxStatus, isPrivate: Bool, group: InboxGroup? = nil, cursor: String?) async throws -> InboxPage {
+        try await relatedEntries(.init(kind: "inbox", status: status, isPrivate: isPrivate, inboxGroup: group), cursor: cursor)
     }
 
     func relatedEntries(_ filters: EntryFilters = .init(), cursor: String? = nil, limit: Int? = nil) async throws -> InboxPage {
         try await request("entries.list", params: EntriesListParams(filters: filters, cursor: cursor, limit: limit))
+    }
+
+    // The person picker and history are loaded together. Leave interactive
+    // calls first in line and retry only a busy read, never a mutation.
+    func meetingHistoryPage(_ filters: EntryFilters, cursor: String?) async throws -> InboxPage {
+        let params = EntriesListParams(filters: filters, cursor: cursor, limit: 100)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while true {
+            do { return try await backgroundRequest("entries.list", params: params) }
+            catch CoreClientError.busy where ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(90))
+            }
+        }
     }
 
     func editEntry(_ entry: TraceEntry, draft: CaptureDraft, links: EntryLinksDraft? = nil) async throws -> TraceEntry {
@@ -207,10 +251,11 @@ struct LinkedEntryCreation: Encodable, Sendable, Equatable {
     var participants: [UUID] = []
     var dueAt: String?
     var followUpAt: String?
+    var durationMinutes: Int?
     var isPrivate = false
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, body, projectId, ownerId, participants, dueAt, followUpAt
+        case id, kind, body, projectId, ownerId, participants, dueAt, followUpAt, durationMinutes
         case isPrivate = "private"
     }
 

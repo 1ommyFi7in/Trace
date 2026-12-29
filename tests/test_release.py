@@ -22,7 +22,7 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / 'scripts').mkdir()
-        for name in ('Makefile', 'scripts/package_release.py'):
+        for name in ('Taskfile.yml', 'scripts/package_release.py'):
             shutil.copyfile(ROOT / name, self.root / name)
         (self.root / 'VERSION').write_text('1.2.3 17\n')
         self.bundle = self.root / 'build/release/Trace.app'
@@ -32,6 +32,8 @@ class ReleaseTests(unittest.TestCase):
     def command(self, *args, success=True):
         result = subprocess.run(args, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, success, result.stderr)
+        if args[:2] == ('task', '--dry'):
+            return '\n'.join(line.split('] ', 1)[1] for line in result.stderr.splitlines())
         return result.stdout.strip()
 
     def prepare_bundle(self):
@@ -56,18 +58,18 @@ class ReleaseTests(unittest.TestCase):
     def distribute(self, success=True):
         self.command(sys.executable, 'scripts/package_release.py', '--dist', success=success)
 
-    def test_make_targets_and_version(self):
+    def test_task_targets_and_version(self):
         for target in ((), ('build',), ('release',)):
-            self.assertEqual(self.command('make', '-n', *target), 'bash scripts/build.sh release')
-        combined = self.command('make', '-n', 'build', 'release')
+            self.assertEqual(self.command('task', '--dry', *target), 'bash scripts/build.sh release')
+        combined = self.command('task', '--dry', 'build', 'release')
         self.assertEqual(combined.splitlines().count('bash scripts/build.sh release'), 1)
         self.assertNotIn('scripts/db.py', combined)
-        self.assertEqual(self.command('make', '-n', 'debug'), 'bash scripts/build.sh debug')
-        self.assertTrue(self.command('make', '-n', 'dev').startswith('bash scripts/build.sh debug\n'))
-        self.assertEqual(self.command('make', 'version'), 'Trace 1.2.3 (сборка 17)')
+        self.assertEqual(self.command('task', '--dry', 'debug'), 'bash scripts/build.sh debug')
+        self.assertTrue(self.command('task', '--dry', 'dev').startswith('bash scripts/build.sh debug\n'))
+        self.assertEqual(self.command('task', 'version'), 'Trace 1.2.3 (сборка 17)')
         for value in ('1.2.3 0', '1.2 3', '../1.2.3 4', '1.2.3 4\n2.0.0 5'):
             (self.root / 'VERSION').write_text(value)
-            self.command('make', 'version', success=False)
+            self.command('task', 'version', success=False)
 
     def test_clean_preserves_distributions_and_other_files(self):
         generated = ('build/debug', 'build/smoke', 'build/release', 'build/icons', 'macos/.build')
@@ -78,7 +80,7 @@ class ReleaseTests(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
-        self.command('make', 'clean')
+        self.command('task', 'clean')
         for directory in generated:
             self.assertFalse((self.root / directory).exists())
         for name in saved:
@@ -110,7 +112,7 @@ class ReleaseTests(unittest.TestCase):
         self.package()
         with zipfile.ZipFile(self.archive) as archive:
             entries = archive.namelist()
-            self.assertEqual(len(entries), 17)
+            self.assertEqual(len(entries), 21)
             self.assertEqual([name for name in entries if not name.startswith('Trace.app/')], ['README.md'])
             self.assertEqual(archive.read('README.md').decode('utf-8'), release.README)
 

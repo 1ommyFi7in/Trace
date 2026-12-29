@@ -12,6 +12,7 @@ struct FocusCreationDraft: Identifiable, Equatable {
     var body = ""
     var projectId: UUID?
     var ownerId: UUID?
+    var estimateText = ""
     var hasDue = false
     var due = Date()
     var hasFollowUp = false
@@ -22,13 +23,15 @@ struct FocusCreationDraft: Identifiable, Equatable {
     var applied: FocusSuggestion?
 
     var valid: Bool {
-        CaptureDraft(body: body).isValid && (kind != .waiting || ownerId != nil)
+        CaptureDraft(body: body).isValid && (kind != .waiting || ownerId != nil) &&
+            MeetingTiming.validInput(estimateText)
     }
 
     var submission: LinkedEntryCreation {
         LinkedEntryCreation(id: id, kind: kind.rawValue, body: body, projectId: projectId, ownerId: ownerId,
                             dueAt: LinkedEntryCreation.dateString(hasDue ? due : nil),
-                            followUpAt: LinkedEntryCreation.dateString(hasFollowUp ? followUp : nil))
+                            followUpAt: LinkedEntryCreation.dateString(hasFollowUp ? followUp : nil),
+                            durationMinutes: Int(estimateText))
     }
 
     func proposedFields(_ suggestion: EntrySuggestion) -> FocusSuggestion {
@@ -65,7 +68,29 @@ struct FocusSuggestion: Equatable {
 
 private extension FocusCreationDraft {
     var hasInput: Bool {
-        !body.isEmpty || projectId != nil || ownerId != nil || hasDue || hasFollowUp
+        !body.isEmpty || projectId != nil || ownerId != nil || hasDue || hasFollowUp || !estimateText.isEmpty
+    }
+}
+
+struct EntryEstimateField: View {
+    @Binding var text: String
+    let marker: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: TraceSpacing.inline) {
+                Text("Оценка, мин")
+                TextField("Оценка в минутах", text: $text, prompt: Text("Не указана"))
+                    .frame(width: 100)
+                    .accessibilityIdentifier(marker)
+                    .smokeRenderedLabel(marker)
+            }
+            if !MeetingTiming.validInput(text) {
+                Text("Введите от 1 до 10 080 минут или оставьте поле пустым.")
+                    .foregroundStyle(TraceTheme.danger)
+                    .smokeRenderedLabel(marker + "-invalid")
+            }
+        }
     }
 }
 
@@ -100,6 +125,9 @@ struct FocusEditor: View {
                     if additionalVisible || draft.projectId != nil { projectPicker }
                     if draft.kind == .action && (additionalVisible || draft.ownerId != nil) { ownerPicker }
                     if additionalVisible || draft.hasDue { duePicker }
+                    if additionalVisible || !draft.estimateText.isEmpty {
+                        EntryEstimateField(text: $draft.estimateText, marker: "focus-create-estimate")
+                    }
                     if additionalVisible || draft.hasFollowUp {
                         Toggle("Назначить повторный контакт", isOn: $draft.hasFollowUp)
                         if draft.hasFollowUp {

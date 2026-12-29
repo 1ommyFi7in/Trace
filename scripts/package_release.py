@@ -17,6 +17,10 @@ IMPORT_KIT = (
     'infra/compose.yaml',
     'backend/migrations/registry.json',
     'backend/migrations/001_init.sql',
+    'backend/migrations/002_search.sql',
+    'backend/migrations/003_work_details.sql',
+    'backend/migrations/verify_search.sql',
+    'backend/migrations/verify_work_details.sql',
     'scripts/db.py',
     'scripts/automatic_backup.py',
     'scripts/storage_migrations.py',
@@ -43,6 +47,8 @@ Python 3.9+ и запущенный Docker с Compose v2 и поддержкой
 Если macOS блокирует запуск, проверьте источник и следуйте правилам вашей организации.
 
 В разделе «Импорт и экспорт» (⌘3) нажмите «Запустить локальную базу» и дождитесь подключения.
+Если Trace предлагает обновить базу, закройте другие окна приложения и нажмите «Обновить базу».
+Перед переходом на схему 3 Trace сохранит копию и оставит исходную базу в истории.
 Здесь же можно импортировать саммари встречи или папку Obsidian. Проверьте план перед записью.
 
 Для переноса на другой Mac выберите «Экспорт базы…» на первом Mac и «Импорт базы…»

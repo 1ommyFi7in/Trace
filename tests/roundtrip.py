@@ -147,8 +147,8 @@ def run():
         mismatched = a.newdb()
         a.sql((ROOT / 'backend/migrations/001_init.sql').read_text(), mismatched, transaction=True)
         workspace = a.verify(mismatched)
-        a.sql('UPDATE public.trace_meta SET schema_version=2;', mismatched)
-        dump = root / 'schema2.dump'
+        a.sql('UPDATE public.trace_meta SET schema_version=4;', mismatched)
+        dump = root / 'schema4.dump'
         with dump.open('xb') as target:
             a.compose('exec', '-T', 'db', 'pg_dump', '-U', 'trace_app', '-d', mismatched,
                       '--format=custom', '--no-owner', '--no-acl', stdout=target)
@@ -161,7 +161,7 @@ def run():
         candidates = set(b.databases()) - databases
         require(len(candidates) == 1, 'Ожидался один диагностический кандидат')
         rejected = candidates.pop()
-        require(b.sql('SELECT schema_version FROM public.trace_meta;', rejected) == '2',
+        require(b.sql('SELECT schema_version FROM public.trace_meta;', rejected) == '4',
                 'Кандидат не содержит восстановленную несовместимую схему')
         require(b.active.read_bytes() == pointer and rows(b) == before,
                 'Неудачный импорт затронул активную базу B')

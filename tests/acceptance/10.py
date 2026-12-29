@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 IMPORT_KIT = {
     'infra/compose.yaml', 'backend/migrations/registry.json', 'backend/migrations/001_init.sql',
+    'backend/migrations/002_search.sql',
+    'backend/migrations/003_work_details.sql',
+    'backend/migrations/verify_search.sql',
+    'backend/migrations/verify_work_details.sql',
     'scripts/db.py', 'scripts/automatic_backup.py', 'scripts/storage_migrations.py',
     'scripts/meeting_import.py', 'scripts/obsidian_import.py', 'scripts/obsidian_vault.py',
     'scripts/import.sql', 'scripts/app_import.py',
@@ -101,7 +105,7 @@ def unpack_release(root):
     built_info = plistlib.loads((built / 'Contents/Info.plist').read_bytes())
     version = built_info['CFBundleShortVersionString']
     source = built.parent / f'Trace-{version}-{platform.machine()}.zip'
-    require(source.is_file(), 'Архив отсутствует после make release')
+    require(source.is_file(), 'Архив отсутствует после task release')
     archive = root / source.name
     shutil.copyfile(source, archive)
     kit = root / 'Standalone distribution with spaces'

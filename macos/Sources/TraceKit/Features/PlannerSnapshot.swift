@@ -7,7 +7,9 @@ struct PlannerTask: Identifiable, Sendable {
 
     init(_ entry: TraceEntry) throws {
         guard !entry.isPrivate, entry.doneAt == nil,
-              FocusCompletedKind(rawValue: entry.kind) != nil else { throw CoreClientError.protocolViolation }
+              FocusCompletedKind(rawValue: entry.kind) != nil,
+              entry.durationMinutes.map(MeetingTiming.durationRange.contains) ?? true
+        else { throw CoreClientError.protocolViolation }
         self.entry = entry
         due = focusDate(entry.dueAt)
         guard entry.dueAt == nil || due != nil else { throw CoreClientError.protocolViolation }

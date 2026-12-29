@@ -50,6 +50,7 @@ class VaultTest(unittest.TestCase):
         plan = build_plan(self.root, "fixture", **options)
         self.assertEqual(plan, build_plan(self.root, "fixture", **options))
         self.assertEqual(len(plan["people"]), 2)
+        self.assertTrue(all(person["team"] == "" for person in plan["people"]))
         self.assertEqual(plan["report"]["duplicate_people_names"], 1)
         self.assertEqual(plan["report"]["meetings_with_participants"], 2)
         self.assertEqual(plan["people"][0]["name"], plan["people"][1]["name"])

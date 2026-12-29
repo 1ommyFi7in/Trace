@@ -4,7 +4,7 @@ package migrations
 
 import "embed"
 
-//go:embed testdata/registry.json testdata/002_test.sql
+//go:embed testdata/registry.json testdata/004_test.sql
 var fixtures embed.FS
 
 func appendTest(initial []Migration) ([]Migration, error) {

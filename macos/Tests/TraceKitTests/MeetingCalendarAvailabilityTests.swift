@@ -7,9 +7,10 @@ final class MeetingCalendarAvailabilityTests: XCTestCase {
         try XCTUnwrap(focusDate(text))
     }
 
-    private func meeting(_ at: String, scheduled: Bool = true, completed: Bool = false) -> CalendarMeeting {
+    private func meeting(_ at: String, scheduled: Bool = true, completed: Bool = false,
+                         durationMinutes: Int? = nil) -> CalendarMeeting {
         CalendarMeeting(id: UUID(), title: "Проверка", projectTitle: nil, at: at,
-                        scheduled: scheduled, completed: completed)
+                        scheduled: scheduled, completed: completed, durationMinutes: durationMinutes)
     }
 
     private func plan(_ day: String, _ meetings: [CalendarMeeting] = [],
@@ -49,6 +50,25 @@ final class MeetingCalendarAvailabilityTests: XCTestCase {
         settings.startHour = 10
         XCTAssertNil(MeetingCalendarAvailability(day: try date(day), calendar: .current,
                                                  meetings: [], settings: settings))
+    }
+
+    func testNestedIntervalsAndFallbackDuration() throws {
+        let long = meeting("2026-12-26T09:00:00Z", durationMinutes: 120)
+        let short = meeting("2026-12-26T09:15:00Z", durationMinutes: 10)
+        let later = meeting("2026-12-26T10:15:00Z")
+        let next = meeting("2026-12-26T11:00:00Z", durationMinutes: 10)
+        let result = try plan("2026-12-26T00:00:00Z", [later, short, long, next])
+        XCTAssertEqual(result.conflicts, [long.id, short.id, later.id])
+        XCTAssertEqual(result.overlaps.map(\.duration), [600, 1800])
+        XCTAssertEqual(result.slots.first?.start, try date("2026-12-26T11:15:00Z"))
+        XCTAssertEqual(result.busy.map(\.interval.duration), [7200, 600, 1800, 600])
+    }
+
+    func testMeetingCanSpanMultipleDays() throws {
+        let long = meeting("2026-02-26T09:00:00Z", durationMinutes: 10080)
+        let result = try plan("2026-03-01T00:00:00Z", [long])
+        XCTAssertTrue(result.slots.isEmpty)
+        XCTAssertEqual(result.busy.first?.interval.end, try date("2026-03-05T09:00:00Z"))
     }
 
     func testMidnightAndAdjacentMonthsInLocalTime() throws {

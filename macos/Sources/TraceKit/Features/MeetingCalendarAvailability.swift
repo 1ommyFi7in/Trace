@@ -30,14 +30,16 @@ extension CoreClient {
     func meetingsForAvailability(on day: Date, zone: TimeZone) async throws -> [CalendarMeeting] {
         let month = MeetingMonth(containing: day, zone: zone)
         let start = month.calendar.startOfDay(for: day)
-        let previous = start.addingTimeInterval(-1)
-        let previousDay = month.calendar.startOfDay(for: previous)
+        // A meeting can span seven days, including the preceding calendar month.
+        let earliest = start.addingTimeInterval(-TimeInterval(MeetingTiming.durationRange.upperBound * 60))
+        let first = month.calendar.startOfDay(for: earliest)
         let rows = try await calendarMeetings(in: month)
-        // A late meeting can extend into this day, including across a month boundary.
-        let earlier = previous >= month.interval.start
-            ? rows
-            : try await calendarMeetings(in: MeetingMonth(containing: previous, zone: zone))
-        return (earlier[previousDay] ?? []) + (rows[start] ?? [])
+        var result = rows.filter { first <= $0.key && $0.key <= start }.flatMap(\.value)
+        if first < month.interval.start {
+            let earlier = try await calendarMeetings(in: MeetingMonth(containing: first, zone: zone))
+            result += earlier.filter { $0.key >= first }.flatMap(\.value)
+        }
+        return result
     }
 }
 
@@ -81,24 +83,28 @@ struct MeetingCalendarAvailability {
               start < end, start >= bounds.start, end <= bounds.end else { return nil }
         work = DateInterval(start: start, end: end)
 
-        let assumedSeconds = TimeInterval(settings.assumption * 60)
         let appointments: [Busy] = meetings.compactMap { meeting in
-            guard meeting.scheduled, let start = focusDate(meeting.at) else { return nil }
-            let end = start.addingTimeInterval(assumedSeconds)
+            guard meeting.scheduled, let start = focusDate(meeting.at),
+                  let end = MeetingTiming.end(start: start, minutes: meeting.durationMinutes ?? settings.assumption)
+            else { return nil }
             guard start < bounds.end, end > bounds.start else { return nil }
             return Busy(meeting: meeting, interval: DateInterval(start: start, end: end))
         }.sorted { $0.interval.start < $1.interval.start }
         busy = appointments
 
-        // All meetings have the same assumed duration. Their ends are therefore
-        // sorted too, so checking consecutive pairs finds every affected meeting.
+        // A long meeting can cover multiple shorter meetings. Keep the latest end,
+        // including after an embedded appointment has already finished.
         var conflicts = Set<UUID>()
         var overlaps: [DateInterval] = []
-        for (left, right) in zip(appointments, appointments.dropFirst()) {
-            guard right.interval.start < left.interval.end else { continue }
-            conflicts.insert(left.id)
-            conflicts.insert(right.id)
-            overlaps.append(DateInterval(start: right.interval.start, end: left.interval.end))
+        var latest: Busy?
+        for item in appointments {
+            if let previous = latest, item.interval.start < previous.interval.end {
+                conflicts.insert(previous.id)
+                conflicts.insert(item.id)
+                overlaps.append(DateInterval(start: item.interval.start, end: min(previous.interval.end, item.interval.end)))
+                if item.interval.end <= previous.interval.end { continue }
+            }
+            latest = item
         }
         self.conflicts = conflicts
         self.overlaps = overlaps

@@ -1,0 +1,123 @@
+version: '3'
+
+# A global TASK overrides Task's built-in target name for the ticket selector.
+vars:
+  TASK: '{{env "TASK" | default "next"}}'
+  PROFILE: '{{env "PROFILE" | default "dev"}}'
+  ENGINE: '{{env "ENGINE" | default "codex"}}'
+  COUNT: '{{env "COUNT" | default "1"}}'
+  MODEL: '{{env "MODEL"}}'
+  FILE: '{{env "FILE"}}'
+  OUT: '{{env "OUT"}}'
+
+tasks:
+  default:
+    cmds:
+      - task: release
+  help:
+    silent: true
+    cmds:
+      - echo 'task [build | release] | version | dist | debug | dev | run | doctor | check | status | prompt | agent | verify | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | clean'
+  version:
+    silent: true
+    cmds:
+      - python3 scripts/package_release.py --version
+  doctor:
+    cmds:
+      - bash scripts/doctor.sh
+  check:
+    cmds:
+      - python3 scripts/check.py
+      - python3 tests/test_archive.py
+      - python3 tests/test_meeting_import.py
+      - python3 tests/test_obsidian_import.py
+      - python3 tests/test_obsidian_vault.py
+      - python3 tests/test_runner.py
+      - python3 tests/test_release.py
+      - python3 tests/test_acceptance_core.py
+  db-up:
+    cmds:
+      - python3 scripts/db.py up --profile {{.PROFILE | shellQuote}}
+  db-stop:
+    cmds:
+      - python3 scripts/db.py stop --profile {{.PROFILE | shellQuote}}
+  db-status:
+    cmds:
+      - python3 scripts/db.py status --profile {{.PROFILE | shellQuote}}
+  backup:
+    cmds:
+      - python3 scripts/db.py backup --profile {{.PROFILE | shellQuote}}{{if .OUT}} --out {{.OUT | shellQuote}}{{end}}
+  restore:
+    cmds:
+      - |
+        if [ -z {{.FILE | shellQuote}} ]; then
+          echo 'Укажи FILE=/путь/к/снимку.tracebackup'
+          exit 2
+        fi
+        python3 scripts/db.py restore --profile {{.PROFILE | shellQuote}} --file {{.FILE | shellQuote}}
+  rollback:
+    cmds:
+      - python3 scripts/db.py rollback --profile {{.PROFILE | shellQuote}}
+  test-db:
+    cmds:
+      - python3 tests/roundtrip.py
+  test-go:
+    dir: backend
+    cmds:
+      - go vet ./...
+      - go test -race -count=1 ./...
+  test-swift:
+    cmds:
+      - xcrun swift test --package-path macos
+  test:
+    cmds:
+      - task: check
+      - task: test-db
+      - task: test-go
+      - task: test-swift
+  debug:
+    cmds:
+      - bash scripts/build.sh debug
+  build:
+    cmds:
+      - task: release
+  release:
+    run: once
+    cmds:
+      - bash scripts/build.sh release
+  dist:
+    cmds:
+      - task: release
+      - python3 scripts/package_release.py --dist
+  dev:
+    cmds:
+      - task: debug
+      - python3 scripts/db.py up --profile dev
+      - open "build/debug/Trace Dev.app"
+  run:
+    cmds:
+      - task: release
+      - python3 scripts/db.py up --profile prod
+      - open "build/release/Trace.app"
+  clean:
+    cmds:
+      - rm -rf ./build/debug ./build/smoke ./build/release ./build/icons ./macos/.build
+  status:
+    silent: true
+    cmds:
+      - python3 scripts/agent.py status
+  prompt:
+    silent: true
+    cmds:
+      - TASK={{.TASK | shellQuote}} python3 scripts/agent.py prompt
+  verify:
+    silent: true
+    cmds:
+      - TASK={{.TASK | shellQuote}} python3 scripts/agent.py verify
+  agent:
+    silent: true
+    cmds:
+      - >-
+        TASK={{.TASK | shellQuote}} COUNT={{.COUNT | shellQuote}}
+        ENGINE={{.ENGINE | shellQuote}} MODEL={{.MODEL | shellQuote}}
+        python3 scripts/agent.py agent

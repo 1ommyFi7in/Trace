@@ -86,14 +86,19 @@ extension WorkspaceModel {
     }
 
     func startLocalDatabase() async -> String? {
+        let upgrading = healthProblem?.code == "DB_UPGRADE_REQUIRED"
         do {
             let request = try JSONEncoder().encode(ImportRequest(kind: "start"))
             let data = try await runImport(request)
             let reply = try JSONDecoder().decode(ImportResponse.self, from: data)
             if reply.status == "applied", canExport { return nil }
-            return reply.message ?? "База запущена, но Trace пока не может подключиться."
+            return reply.message ?? (upgrading
+                ? "Не удалось подтвердить обновление. Проверьте подключение перед повтором."
+                : "База запущена, но Trace пока не может подключиться.")
         } catch {
-            return "Не удалось запустить базу. Проверьте Python 3.9+, Docker и состав приложения."
+            return upgrading
+                ? "Не удалось обновить базу. Проверьте Docker, свободное место и доступность резервных копий."
+                : "Не удалось запустить базу. Проверьте Python 3.9+, Docker и состав приложения."
         }
     }
 }
@@ -177,7 +182,9 @@ struct ImportWizard: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(title).font(.title2.bold()).smokeRenderedLabel(title)
+                    Text(title).font(.system(size: 23, weight: .semibold)).tracking(-0.5)
+                        .accessibilityAddTraits(.isHeader)
+                        .smokeRenderedLabel(title)
                     Spacer()
                     if summary && review == nil {
                         Button("Загрузить файл…", systemImage: "doc", action: pickSource)
@@ -186,7 +193,7 @@ struct ImportWizard: View {
                     }
                 }
                 if summary && review == nil {
-                    Text("Укажите участников по имени. В разделе «Действия» пишите по одному поручению на строку с именем исполнителя.")
+                    Text("Вставьте текст встречи. Укажите участников по имени и каждое поручение с новой строки. Разбор выполняется на этом Mac.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -195,8 +202,8 @@ struct ImportWizard: View {
                         .accessibilityIdentifier("import-error")
                 }
             }
-            .padding(.horizontal, TraceSpacing.panel)
-            .padding(.vertical, TraceSpacing.related)
+            .padding(TraceSpacing.section)
+            .background(TraceTheme.paper)
             Divider()
             Form {
                 if let review {
@@ -245,6 +252,7 @@ struct ImportWizard: View {
             }
             .disabled(running)
             .padding(TraceSpacing.panel)
+            .background(TraceTheme.paper)
         }
         .frame(minWidth: 520, idealWidth: 620, minHeight: 440, idealHeight: 540)
         .interactiveDismissDisabled(running)
