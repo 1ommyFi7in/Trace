@@ -1153,7 +1153,7 @@ struct ReleaseSmokeHarness {
                 visibleLabel("quick-entry-clear", window: quick) == nil ? true : nil
         }
         try await submitSmartInput(note, in: quick, model: model)
-        try await waitForKeySmokeWindow(window, step: "smart_input_return")
+        try await waitForWorkspaceKey(window, step: "smart_input_return")
         let second = try await openMarkdownQuickEntry(from: window)
         try await waitForKeySmokeWindow(second, step: "smart_input_second_focus")
         try await applySmartInput(task, in: second, model: model)
@@ -1209,7 +1209,23 @@ struct ReleaseSmokeHarness {
     }
 
     func waitForKeySmokeWindow(_ window: NSWindow, step: String) async throws {
-        _ = try await wait(step) { NSApp.isActive && window.isKeyWindow ? true : nil }
+        // A foreground app switch can land between sheet dismissal and ⌘Return.
+        // Never redirect a key event away from a different active window.
+        var nextActivation = ContinuousClock.now + .milliseconds(300)
+        var attempts = 0
+        _ = try await wait(step) { () -> Bool? in
+            if NSApp.isActive, NSApp.keyWindow === window, window.isKeyWindow { return true }
+            guard !NSApp.isActive, window.isVisible, !window.isMiniaturized,
+                  window.canBecomeKey, window.attachedSheet == nil,
+                  NSApp.modalWindow == nil || NSApp.modalWindow === window,
+                  NSApp.keyWindow == nil || NSApp.keyWindow === window,
+                  attempts < 2, ContinuousClock.now >= nextActivation else { return nil }
+            attempts += 1
+            nextActivation = ContinuousClock.now + .milliseconds(300)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return nil
+        }
     }
 
     private func filterField(_ view: NSView?) -> NSTextField? {
@@ -1863,7 +1879,7 @@ extension ReleaseSmokeHarness {
             return editor.string
         }
         try await submitSmartInput(source, in: quick, model: model)
-        try await waitForKeySmokeWindow(window, step: "template_return")
+        try await waitForWorkspaceKey(window, step: "template_return")
     }
 
     func checkCalendarExport(_ window: NSWindow, files: URL) async throws {
@@ -2142,7 +2158,7 @@ extension ReleaseSmokeHarness {
         }
         try key("\u{1b}", code: 53, window: quick)
         _ = try await wait("patch20_quick_dismissed") { !quick.isVisible ? true : nil }
-        try await waitForKeySmokeWindow(window, step: "patch20_quick_return")
+        try await waitForWorkspaceKey(window, step: "patch20_quick_return")
         try await press("overview-new-meeting", window: window)
         try await dismissAdaptiveSheet(window, content: "meeting-time", cancel: "meeting-cancel")
         try await press("sidebar-overview", window: window)
