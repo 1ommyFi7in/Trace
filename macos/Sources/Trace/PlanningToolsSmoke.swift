@@ -151,7 +151,23 @@ extension ReleaseSmokeHarness {
         try await capture(window, name: "board-compact")
         window.setContentSize(NSSize(width: 1120, height: 740))
         try await adaptiveAppearance(.light, model: model, window: window)
+        // Appearance can change before SwiftUI replaces the stacked compact
+        // lanes. Only click once the four desktop columns are on the same row.
         let item = planningID(20)
+        _ = try await wait("board_wide_after_resize") { () -> Bool? in
+            let columns = ["overdue", "today", "later", "undated"].compactMap { lane -> NSRect? in
+                guard let label = visibleLabel("planner-board-column:" + lane, window: window) else {
+                    return nil
+                }
+                return label.convert(label.bounds, to: nil)
+            }
+            guard columns.count == 4, let button = visibleLabel("planner-card-complete:" + item, window: window),
+                  columns[0].contains(button.convert(button.bounds, to: nil)) else { return nil }
+            for (left, right) in zip(columns, columns.dropFirst()) {
+                guard left.maxX <= right.minX, abs(left.maxY - right.maxY) <= 1 else { return nil }
+            }
+            return true
+        }
         try await see("planner-card-complete:" + item, in: window)
         try await planningClick("planner-card-complete:" + item, window: window)
         let confirm = try await planningSheet(window, first: "planner-confirm-task:" + item)

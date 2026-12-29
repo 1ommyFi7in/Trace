@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Bidirectional transfer against two isolated local PostgreSQL 17 volumes."""
 import contextlib
+import hashlib
 import json
+import struct
 import os
 from pathlib import Path
 import selectors
@@ -145,18 +147,26 @@ def core(binary, cluster, *, forbidden_stderr=(), **override):
 
 
 def mutate(source, target, kind):
-    with zipfile.ZipFile(source) as z:
-        manifest = z.read('manifest.json')
-        dump = z.read('database.dump')
+    raw = source.read_bytes()
+    marker, version, flags, length, size = struct.unpack('>8sHHIQ', raw[:24])
+    require((marker, version, flags) == (b'TRCEBKP\0', 2, 0), 'Ожидался контейнер Trace Backup v2')
+    require(len(raw) == 24 + length + size + 32, 'Неверные границы секций')
+    require(hashlib.sha256(raw[:-32]).digest() == raw[-32:], 'Не совпал SHA-256 копии')
+    parsed = json.loads(raw[24:24 + length])
+    dump = raw[24 + length:-32]
+    if kind == 'trailer':
+        target.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        return
+    if kind == 'date':
+        parsed['created'] = '2027-01-02T03:04:05Z'
+        manifest = json.dumps(parsed).encode()
+        data = struct.pack('>8sHHIQ', marker, version, flags, len(manifest), size) + manifest + dump
+        target.write_bytes(data + hashlib.sha256(data).digest())
+        return
     if kind == 'hash':
         dump = dump[:-1] + bytes([dump[-1] ^ 1])
-    if kind in ('foreign', 'date'):
-        parsed = json.loads(manifest)
-        if kind == 'foreign':
-            parsed['format'] = 2
-        else:
-            parsed['created'] = '2027-01-02T03:04:05Z'
-        manifest = json.dumps(parsed).encode()
+    parsed['format'] = 99 if kind == 'foreign' else 1
+    manifest = json.dumps(parsed).encode()
     with zipfile.ZipFile(target, 'x', compression=zipfile.ZIP_STORED) as z:
         z.writestr('manifest.json', manifest)
         z.writestr('database.dump', dump)
@@ -238,12 +248,20 @@ def test_transfer(binary, a, b, root):
         require(approval['manifest']['workspace'] == a.verify(old_a), 'Не совпал workspace архива')
         pointer = b.active.read_bytes()
         databases = b.databases()
-        for kind in ('hash', 'duplicate', 'foreign'):
+        require(approval['manifest']['format'] == 2 and empty['manifest']['format'] == 2,
+                'Новые экспорты должны использовать формат 2')
+        legacy = root / 'legacy.tracebackup'
+        mutate(source, legacy, 'legacy')
+        old = client.request('backup.inspect', path=str(legacy))
+        require(old['manifest'] == dict(approval['manifest'], format=1), 'Изменились метаданные ZIP v1')
+        for kind in ('hash', 'duplicate', 'foreign', 'trailer'):
             invalid = root / f'{kind}.tracebackup'
             mutate(source, invalid, kind)
             client.request('backup.inspect', path=str(invalid), error='BAD_ARCHIVE')
         replacement = root / 'different date.tracebackup'
         mutate(source, replacement, 'date')
+        updated = client.request('backup.inspect', path=str(replacement))
+        require(updated['fingerprint'] != approved, 'Замена копии не изменила fingerprint')
         client.request('backup.restore', path=str(replacement), fingerprint=approved,
                        confirmed=True, error='BAD_ARCHIVE')
         require(b.active.read_bytes() == pointer and b.databases() == databases,

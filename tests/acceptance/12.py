@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,13 +15,10 @@ TRACE, require = SUPPORT['TRACE'], SUPPORT['require']
 Cluster, dispose_and_check = SUPPORT['Cluster'], SUPPORT['dispose_and_check']
 
 
-def run(artifacts, before):
+def run(artifacts, before, *, built=False):
     os.umask(0o077)
     host = TRACE['local_docker']()
-    subprocess.run(['bash', 'scripts/build.sh', 'smoke'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
-                   check=True, timeout=180)
-    app = ROOT / 'build/smoke/Trace Smoke.app'
-    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+    app = TRACE['signed_smoke'](built=built)
     sdk = SUPPORT['linked_sdk'](app / 'Contents/MacOS/Trace')
     with tempfile.TemporaryDirectory(prefix='trace-core-test-') as temporary, contextlib.ExitStack() as stack:
         root = Path(temporary).resolve()
@@ -67,5 +63,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--artifacts', type=Path, default=QA / 'after')
     parser.add_argument('--before', type=Path, default=QA / 'before')
+    parser.add_argument('--built', action='store_true', help='Use the already built signed smoke app')
     args = parser.parse_args()
-    run(args.artifacts.resolve(), args.before.resolve())
+    run(args.artifacts.resolve(), args.before.resolve(), built=args.built)

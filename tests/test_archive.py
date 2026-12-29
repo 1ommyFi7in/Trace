@@ -1,3 +1,5 @@
+import hashlib
+import struct
 import os,sys,unittest,zipfile,tempfile,json,uuid,time,subprocess
 from unittest.mock import patch
 from pathlib import Path
@@ -15,9 +17,19 @@ class Archive(unittest.TestCase):
         self.workspace=str(uuid.uuid4())
         pack(self.data,self.arc,self.workspace)
 
+    def legacy_manifest(self):
+        return dict(product='Trace', format=1, pg=17, schema=SCHEMA, workspace=self.workspace,
+                    created='2026-01-02T03:04:05Z', sha256=hashlib.sha256(self.data.read_bytes()).hexdigest())
+
     def test_roundtrip(self):
         dst=self.root/'new'
-        self.assertEqual(unpack(self.arc,dst)['workspace'],self.workspace)
+        raw = self.arc.read_bytes()
+        magic, version, flags, length, size = struct.unpack('>8sHHIQ', raw[:24])
+        self.assertEqual((magic, version, flags, size), (b'TRCEBKP\0', 2, 0, self.data.stat().st_size))
+        self.assertEqual(raw[24 + length:-32], self.data.read_bytes())
+        self.assertEqual(hashlib.sha256(raw[:-32]).digest(), raw[-32:])
+        meta = unpack(self.arc, dst)
+        self.assertEqual((meta['workspace'], meta['format']), (self.workspace, 2))
         self.assertEqual(dst.read_bytes(),self.data.read_bytes())
 
     def test_exclusive_private_files_independent_of_umask(self):
@@ -103,7 +115,7 @@ class Archive(unittest.TestCase):
     def test_invalid(self):
         for case in ['sha','size','member','format','schema','pg','product','workspace']:
             with self.subTest(case=case):
-                with zipfile.ZipFile(self.arc) as z: m=json.loads(z.read('manifest.json'))
+                m = self.legacy_manifest()
                 if case in m: m[case]=99
                 with zipfile.ZipFile(self.root/'bad','w') as z:
                     z.writestr('manifest.json',json.dumps(m))
@@ -244,8 +256,7 @@ class Archive(unittest.TestCase):
         self.assertFalse(reserved)
 
     def test_manifest_types_and_keys(self):
-        with zipfile.ZipFile(self.arc) as z:
-            manifest = json.loads(z.read('manifest.json'))
+        manifest = self.legacy_manifest()
         for actual, valid in (
             ({**manifest, 'created': '2026-01-02T03:04:05.123456789Z'}, True),
             ({**manifest, 'created': '2026-01-02T03:04:05.1+00:00'}, True),
@@ -272,8 +283,38 @@ class Archive(unittest.TestCase):
                         unpack(bad, dst)
                     self.assertFalse(dst.exists())
 
-    def test_truncated(self):
-        self.arc.write_bytes(self.arc.read_bytes()[:31])
-        with self.assertRaises(zipfile.BadZipFile): unpack(self.arc,self.root/'dst')
+    def test_binary_corruption_and_bounds(self):
+        raw = self.arc.read_bytes()
+        length = int.from_bytes(raw[12:16], 'big')
+        dump = raw[24 + length:-32]
+        manifest = raw[24:24 + length]
+
+        def binary(meta, data):
+            body = struct.pack('>8sHHIQ', b'TRCEBKP\0', 2, 0, len(meta), len(data)) + meta + data
+            return body + hashlib.sha256(body).digest()
+
+        cases = {
+            'short header': raw[:18], 'short dump': raw[:35], 'short footer': raw[:-1],
+            'unknown marker': b'X' + raw[1:], 'trailing data': raw + b'X',
+            'flags': raw[:11] + b'1' + raw[12:], 'future': raw[:9] + b'3' + raw[10:],
+            'manifest limit': raw[:12] + bytes.fromhex('ffffffff') + raw[16:],
+            'dump limit': raw[:16] + bytes.fromhex('ffffffffffffffff') + raw[24:],
+            'footer': raw[:-1] + bytes([raw[-1] ^ 1]),
+            'format mismatch': binary(manifest.replace(b'"format":2', b'"format":1'), dump),
+            'duplicate key': binary(manifest[:-1] + b',"pg":17}', dump),
+            'dump checksum': binary(manifest, dump[:-1] + bytes([dump[-1] ^ 1])),
+            'metadata checksum': raw[:24] + manifest.replace(b'"schema":3', b'"schema":2') + raw[24 + length:],
+        }
+        dst = self.root / 'dst'
+        for name, data in cases.items():
+            with self.subTest(case=name):
+                self.arc.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    unpack(self.arc, dst)
+                self.assertFalse(dst.exists())
+        self.data.write_bytes(b'wrong format')
+        with self.assertRaises(ValueError):
+            pack(self.data, dst, self.workspace)
+        self.assertFalse(dst.exists())
 
 if __name__=='__main__': unittest.main(verbosity=2)

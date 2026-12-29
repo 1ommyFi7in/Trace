@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise Inbox over two real Core processes and a disposable PostgreSQL 17 volume."""
+import argparse
 import contextlib
 import json
 import os
@@ -164,7 +165,7 @@ def assert_response_budget(client, cluster):
     require(original['revision'] == 1 and original['participants'] == [], 'DTO превысил лимит после commit')
 
 
-def run():
+def run(*, inbox_only=False):
     os.umask(0o077)
     endpoint = subprocess.check_output(
         ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
@@ -206,10 +207,13 @@ def run():
             create(restarted, uncertain_id, observed['body'])
             require(cluster.sql(f"SELECT count(*) FROM public.entries WHERE id='{uncertain_id}';",
                                 cluster.state()['database']) == '1', 'Повтор добавил дубликат')
-    ui = runpy.run_path(str(ROOT / 'tests' / 'acceptance' / '03.py'))
-    ui['run'](quick=True)
-    print('PASS: Inbox keyset, two clients, revision, transactions, privacy, proof of commit, restart and quick-entry window')
+    if not inbox_only:
+        ui = runpy.run_path(str(ROOT / 'tests' / 'acceptance' / '03.py'))
+        ui['run'](quick=True)
+    print('PASS: Inbox keyset, two clients, revision, transactions, privacy, proof of commit and restart')
 
 
 if __name__ == '__main__':
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--inbox-only', action='store_true', help='After 03 --quick-check, exercise only Inbox')
+    run(inbox_only=parser.parse_args().inbox_only)

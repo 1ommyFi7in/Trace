@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Trace PostgreSQL 17 development and recovery utilities. Python 3.9+."""
-import argparse, contextlib, datetime, fcntl, hashlib, json, os, re, secrets
-import shutil, signal, socket, stat, subprocess, sys, tempfile, zipfile
+import argparse, contextlib, datetime, fcntl, json, os, re, secrets
+import signal, socket, subprocess, sys, tempfile
 from pathlib import Path
 
-import automatic_backup, storage_migrations
+import automatic_backup, storage_migrations, trace_backup
+from trace_backup import WORKSPACE_ID, regular_file, require, unique_object
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path.home() / "Library/Application Support"
-LIMIT = 8 * 1024**3
 TABLE_COLUMNS = {
     'trace_meta': 'singleton,product,schema_version,workspace_id',
     'people': 'id,name,role,archived_at',
@@ -24,8 +24,6 @@ SCHEMA = 3
 PROFILE_PORTS = {'dev': 55432, 'prod': 55433}
 COMPOSE_TIMEOUT = 60
 DATABASE_NAME = re.compile(r'trace_[a-f0-9]{16}')
-UTC_TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|\+00:00)')
-WORKSPACE_ID = re.compile(r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 class ComposeTimeout(ValueError):
     pass
@@ -51,22 +49,6 @@ def local_docker():
     return endpoint if os.environ.get('DOCKER_CONTEXT') else host or endpoint
 
 
-def require(condition, msg):
-    if not condition:
-        raise ValueError(msg)
-
-def regular_file(path, flags):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    try:
-        require(stat.S_ISREG(os.fstat(fd).st_mode), 'Ожидался обычный файл')
-        if flags & os.O_EXCL:
-            os.fchmod(fd, 0o600)
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
 def read_limited(path, limit):
     with open(path, 'rb', opener=regular_file) as source:
         data = source.read(limit + 1)
@@ -74,57 +56,13 @@ def read_limited(path, limit):
     return data.decode('utf-8')
 
 
-def stream_digest(stream):
-    h = hashlib.sha256()
-    for chunk in iter(lambda: stream.read(1024*1024), b''):
-        h.update(chunk)
-    return h.hexdigest()
-
 def pack(dump, output, workspace, *, schema=SCHEMA):
-    with open(dump, 'rb', opener=regular_file) as source:
-        size = os.fstat(source.fileno()).st_size
-        require(0 < size <= LIMIT, 'Размер дампа вне лимитов')
-        metadata = dict(product='Trace', format=1, pg=17, schema=schema, workspace=workspace,
-                        created=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        sha256=stream_digest(source))
-        source.seek(0)
-        with open(output, 'xb', opener=regular_file) as archive, zipfile.ZipFile(archive, 'w') as z:
-            z.writestr('manifest.json', json.dumps(metadata, sort_keys=True))
-            member = zipfile.ZipInfo('database.dump')
-            member.file_size = size
-            with z.open(member, 'w') as dest:
-                shutil.copyfileobj(source, dest, 1024*1024)
+    trace_backup.pack(dump, output, workspace, schema=schema)
 
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        require(key not in result, 'Повторяющееся поле манифеста')
-        result[key] = value
-    return result
 
 def unpack(source, target, *, max_schema=SCHEMA):
-    with open(source, 'rb', opener=regular_file) as archive, zipfile.ZipFile(archive) as z:
-        require(sorted(z.namelist()) == ['database.dump','manifest.json'], 'Состав архива')
-        require(all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist()),'Метод сжатия')
-        require(z.getinfo('manifest.json').file_size <= 8192,'Размер манифеста')
-        require(0 < z.getinfo('database.dump').file_size <= LIMIT,'Размер дампа')
-        m = json.loads(z.read('manifest.json'), object_pairs_hook=unique_object)
-        require(isinstance(m, dict) and set(m) == {'product', 'format', 'pg', 'schema',
-                'workspace', 'created', 'sha256'}, 'Состав манифеста')
-        require((m['product'], m['format'], m['pg']) == ('Trace', 1, 17) and
-                all(type(m[key]) is int for key in ('format', 'pg', 'schema')) and
-                1 <= m['schema'] <= max_schema, 'Несовместимая версия')
-        created = m.get('created')
-        require(isinstance(created, str) and UTC_TIMESTAMP.fullmatch(created), 'Неверное время UTC')
-        utc_base, _, fraction = created.removesuffix('Z').removesuffix('+00:00').partition('.')
-        # Python 3.9 accepts exactly 3 or 6 fractional digits in fromisoformat.
-        datetime.datetime.fromisoformat(utc_base + '.' + fraction.ljust(6, '0')[:6] + '+00:00')
-        require(isinstance(m.get('workspace'), str) and WORKSPACE_ID.fullmatch(m['workspace']), 'Workspace ID')
-        with z.open('database.dump') as src, open(target, 'x+b', opener=regular_file) as dst:
-            shutil.copyfileobj(src,dst,1024*1024)
-            dst.seek(0)
-            require(stream_digest(dst)==m.get('sha256'),'Неверная контрольная сумма')
-        return m
+    return trace_backup.unpack(source, target, max_schema=max_schema)
+
 
 def atomic(path, value, *, create_only=False):
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as t:

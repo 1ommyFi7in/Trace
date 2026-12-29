@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise compile-time dev tools, real migrations and retention on local synthetic profiles."""
+import argparse
 import contextlib
 import datetime
 import json
@@ -445,7 +446,7 @@ def rotate(binary, cluster):
             'Ротация затронула ручные файлы')
 
 
-def run():
+def run(*, built=False):
     os.umask(0o077)
     endpoint = subprocess.check_output(
         ['docker', 'context', 'inspect', '--format', '{{(index .Endpoints "docker").Host}}'],
@@ -456,11 +457,13 @@ def run():
             'Нужен локальный Unix-контекст Docker')
     with tempfile.TemporaryDirectory(prefix='trace-core-test-') as temp, contextlib.ExitStack() as stack:
         root = Path(temp)
-        subprocess.run(['task', 'release'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
-                       check=True, timeout=180)
+        if not built:
+            subprocess.run(['task', 'release'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
+                           check=True, timeout=180)
         check_release(root)
-        subprocess.run(['task', 'debug'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
-                       check=True, timeout=180)
+        if not built:
+            subprocess.run(['task', 'debug'], cwd=ROOT, env=dict(os.environ, GOTELEMETRY='off'),
+                           check=True, timeout=180)
         debug = ROOT / 'build' / 'debug' / 'Trace Dev.app'
         check_build_symbols(debug, debug / 'Contents/Helpers/trace-core', development=True)
         binary = root / 'trace-core'
@@ -482,4 +485,6 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--built', action='store_true', help='Use the debug and release apps built by the release check')
+    run(built=parser.parse_args().built)

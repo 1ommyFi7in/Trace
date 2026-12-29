@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from db import Cluster, ROOT, TABLES, main, pack, require, unpack
@@ -136,10 +135,10 @@ def run():
         pointer = b.active.read_bytes()
         corrupt = root / 'bad'
         corrupt.write_bytes(archive.read_bytes()[:128])
-        with checks.assertRaises(zipfile.BadZipFile):
+        with checks.assertRaises(ValueError):
             cli(b, 'restore', '--file', str(corrupt))
         bogus = root / 'bad.dump'
-        bogus.write_bytes(b'not a PostgreSQL archive')
+        bogus.write_bytes(b'PGDMP-invalid PostgreSQL archive')
         pack(bogus, root / 'invalid', b.verify(state['database']))
         with checks.assertRaises(subprocess.CalledProcessError):
             cli(b, 'restore', '--file', str(root / 'invalid'))

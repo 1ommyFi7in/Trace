@@ -196,11 +196,7 @@ def run(artifacts, built):
     os.umask(0o077)
     host = TRACE["local_docker"]()
     artifacts.mkdir(parents=True, exist_ok=True)
-    if not built:
-        subprocess.run(["bash", "scripts/build.sh", "smoke"], cwd=ROOT,
-                       env=dict(os.environ, GOTELEMETRY="off"), check=True, timeout=210)
-    app = ROOT / "build/smoke/Trace Smoke.app"
-    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True, timeout=20)
+    app = TRACE["signed_smoke"](built=built)
     version = bundles(app)
     sdk = LAYOUT["linked_sdk"](app / "Contents/MacOS/Trace")
     binary = app / "Contents/Helpers/trace-core"

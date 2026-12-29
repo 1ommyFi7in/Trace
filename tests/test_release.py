@@ -92,7 +92,12 @@ class ReleaseTests(unittest.TestCase):
         original = self.archive.read_bytes()
         expected = runpy.run_path(str(ROOT / 'tests/acceptance/10.py'))['EXPECTED']
         with zipfile.ZipFile(self.archive) as archive:
-            self.assertCountEqual(archive.namelist(), expected)
+            entries = archive.namelist()
+            self.assertCountEqual(entries, expected)
+            self.assertEqual(len(entries), 22)
+            self.assertIn('Trace.app/Contents/Resources/ImportKit/scripts/trace_backup.py', entries)
+            self.assertEqual([name for name in entries if not name.startswith('Trace.app/')], ['README.md'])
+            self.assertEqual(archive.read('README.md').decode('utf-8'), release.README)
             for name in release.IMPORT_KIT:
                 self.assertEqual(archive.read(f'Trace.app/Contents/Resources/ImportKit/{name}'), name.encode())
         kit = self.bundle / 'Contents/Resources/ImportKit'
@@ -106,15 +111,6 @@ class ReleaseTests(unittest.TestCase):
         (kit / 'scripts/app_import.py').unlink()
         self.package(success=False)
         self.assertEqual(self.archive.read_bytes(), original)
-
-    def test_package_has_no_external_copies(self):
-        self.prepare_bundle()
-        self.package()
-        with zipfile.ZipFile(self.archive) as archive:
-            entries = archive.namelist()
-            self.assertEqual(len(entries), 21)
-            self.assertEqual([name for name in entries if not name.startswith('Trace.app/')], ['README.md'])
-            self.assertEqual(archive.read('README.md').decode('utf-8'), release.README)
 
     def test_distribution_preserves_previous_pair(self):
         self.prepare_bundle()

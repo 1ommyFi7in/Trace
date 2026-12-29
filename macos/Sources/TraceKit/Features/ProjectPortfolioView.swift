@@ -136,7 +136,7 @@ struct ProjectPortfolioView: View {
                                 .foregroundStyle(TraceTheme.warning)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(TraceTheme.warning.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                                .background(TraceTheme.warning.opacity(0.13), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
                         }
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
                     }

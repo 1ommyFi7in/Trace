@@ -7,13 +7,14 @@ struct OverviewMeetingCard: View {
     let open: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { clock in
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.panel, style: .continuous)
+        return TimelineView(.periodic(from: .now, by: 60)) { clock in
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 HStack(spacing: 8) {
                     Text(item.date >= clock.date ? "БЛИЖАЙШАЯ ВСТРЕЧА" : "ПОСЛЕДНЯЯ ВСТРЕЧА")
                         .font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                        .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
                     let minutes = Int(ceil(item.date.timeIntervalSince(clock.date) / 60))
                     if minutes > 0 {
                         Text("через \(minutes) мин").font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
@@ -34,7 +35,7 @@ struct OverviewMeetingCard: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12).frame(height: 32)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                        .background(.white, in: RoundedRectangle(cornerRadius: TraceRadius.control))
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
@@ -47,8 +48,8 @@ struct OverviewMeetingCard: View {
                 orbits.frame(width: compact ? 148 : 206).opacity(compact ? 0.6 : 1)
                     .accessibilityHidden(true).allowsHitTesting(false)
             }
-            .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 14))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .background(Color(white: 0.15))
+            .clipShape(shape)
         }
     }
 

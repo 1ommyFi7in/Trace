@@ -59,12 +59,12 @@ struct BackupView: View {
                         .font(.headline)
                     Text(kind == .tasks
                          ? "Название задачи, проект, статус и срок. Личные записи, связи и заметки исключены."
-                         : "Полная копия базы с вложениями и личными записями. Выберите папку для архива.")
+                         : "Все записи и вложения, включая личные. Файл не зашифрован. Выберите защищённую папку.")
                         .foregroundStyle(TraceTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .tracePanel()
-                Text(kind == .tasks ? "Имя файла: " + Self.csvName : "Формат архива: .tracebackup")
+                Text(kind == .tasks ? "Имя файла: " + Self.csvName : "Trace Backup v2 · .tracebackup")
                     .font(.caption)
                     .foregroundStyle(TraceTheme.muted)
                 HStack {
@@ -95,17 +95,23 @@ struct BackupView: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 640 || geometry.size.height < 520
-            ScrollView {
-                VStack(alignment: .leading, spacing: compact ? TraceSpacing.related : TraceSpacing.section) {
-                    TracePageHeader(title: "Импорт и экспорт",
-                                    subtitle: "Все операции выполняются на этом Mac. Данные не отправляются в облако.",
-                                    eyebrow: "Пространство")
-                    sections
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: compact ? TraceSpacing.related : TraceSpacing.section) {
+                        TracePageHeader(title: "Импорт и экспорт",
+                                        subtitle: "Все операции выполняются на этом Mac. Данные не отправляются в облако.",
+                                        eyebrow: "Пространство")
+                        restorePreview
+                        sections
+                    }
+                    .frame(maxWidth: 1156, alignment: .leading)
+                    .padding(.horizontal, compact ? TraceSpacing.compact : 30)
+                    .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .frame(maxWidth: 1156, alignment: .leading)
-                .padding(.horizontal, compact ? TraceSpacing.compact : 30)
-                .padding(.vertical, compact ? TraceSpacing.related : TraceSpacing.section)
-                .frame(maxWidth: .infinity, alignment: .top)
+                .onChange(of: transfer.preview?.inspection.fingerprint) { _, fingerprint in
+                    if fingerprint != nil { reader.scrollTo("restore-preview", anchor: .top) }
+                }
             }
         }
         .traceSectionBackground()
@@ -181,7 +187,7 @@ struct BackupView: View {
         }
         panel("Экспорт и резервные копии", symbol: "externaldrive") {
             dataAction("Экспорт базы…", symbol: "square.and.arrow.up", id: "backup-export",
-                       description: "Сохранить полную копию базы с вложениями", action: selectDirectory)
+                       description: "Бинарная копия .tracebackup с личными записями и вложениями", action: selectDirectory)
                 .disabled(!model.canExport || transfer.busy || model.importBusy)
             Divider()
             dataAction("Экспорт задач в CSV…", symbol: "tablecells", id: "csv-export",
@@ -193,7 +199,7 @@ struct BackupView: View {
             .disabled(!canExportTasks)
             Divider()
             dataAction("Импорт базы…", symbol: "square.and.arrow.down", id: "backup-inspect",
-                       description: "Проверить архив и подтвердить смену базы", action: selectArchive)
+                       description: "Открыть копию Trace v2 или прежний архив v1", action: selectArchive)
                 .disabled(transfer.busy || model.importBusy || needsUpgrade)
         }
         if transfer.busy || transfer.failure != nil || transfer.notice != nil {
@@ -209,7 +215,7 @@ struct BackupView: View {
             .tracePanel()
         }
         copies
-        restoration
+        rollback
         panel("Подключение", symbol: "internaldrive") {
             HStack {
                 ConnectionStatus(state: model.connection)
@@ -262,12 +268,16 @@ struct BackupView: View {
         }
     }
 
-    @ViewBuilder private var restoration: some View {
+    @ViewBuilder private var restorePreview: some View {
         if let preview = transfer.preview {
             panel("Восстановить из файла", symbol: "arrow.counterclockwise") {
                 let manifest = preview.inspection.manifest
                 LabeledContent("Источник", value: preview.url.lastPathComponent)
-                LabeledContent("Версия", value: "\(manifest.format) · PostgreSQL \(manifest.pg) · схема \(manifest.schema)")
+                LabeledContent("Формат", value: manifest.formatName)
+                LabeledContent("База", value: "PostgreSQL \(manifest.pg) · схема \(manifest.schema)")
+                Label("Контрольная сумма проверена", systemImage: "checkmark.shield")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 LabeledContent("Создан") {
                     if let date = manifest.date {
                         Text(date, format: .dateTime.day().month().year().hour().minute())
@@ -280,13 +290,22 @@ struct BackupView: View {
                 Text("Открывайте только доверенные копии. Trace восстановит архив в отдельную базу и сохранит текущую для отката.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Восстановить из копии…") { confirmRestore = true }
-                    .traceAction(primary: true)
-                    .disabled(!model.canSwitchDatabase)
-                    .accessibilityIdentifier("backup-restore")
-                    .smokeRenderedLabel("Восстановить из копии…")
+                HStack {
+                    Button("Восстановить из копии…") { confirmRestore = true }
+                        .traceAction(primary: true)
+                        .disabled(!model.canSwitchDatabase)
+                        .accessibilityIdentifier("backup-restore")
+                        .smokeRenderedLabel("Восстановить из копии…")
+                    Button("Отмена") { transfer.clearPreview() }
+                        .traceAction()
+                        .disabled(transfer.busy)
+                }
             }
+            .id("restore-preview")
         }
+    }
+
+    @ViewBuilder private var rollback: some View {
         if !model.history.isEmpty {
             panel("Вернуть предыдущие данные", symbol: "clock.arrow.circlepath") {
                 Picker("Предыдущая база", selection: $previous) {
@@ -345,7 +364,7 @@ struct BackupView: View {
                 Image(systemName: symbol)
                     .foregroundStyle(TraceTheme.accent)
                     .frame(width: 32, height: 28)
-                    .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: 7))
+                    .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: TraceRadius.badge, style: .continuous))
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(TraceTheme.muted)
             }
             .padding(.vertical, 6)
@@ -419,6 +438,7 @@ struct BackupView: View {
     private func selectDirectory() {
         let panel = NSOpenPanel()
         panel.title = "Выберите папку для копии"
+        panel.message = "Файл .tracebackup содержит все данные без шифрования. Для восстановления нужна версия Trace с поддержкой формата v2."
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
@@ -433,7 +453,8 @@ struct BackupView: View {
         panel.title = "Выберите копию Trace"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [UTType(filenameExtension: "tracebackup") ?? .data]
+        panel.message = "Поддерживаются бинарные копии v2 и архивы v1 с расширением .tracebackup."
+        panel.allowedContentTypes = [UTType(exportedAs: "local.trace.backup", conformingTo: .data)]
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task { await transfer.inspect(url) }

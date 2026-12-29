@@ -104,6 +104,23 @@ final class OverviewTests: XCTestCase {
                 let _: EntryVersion = try await client.request("entries.create", params: EmptyParams())
                 XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8),
                                "entries.list\nbackup.restore\nhealth\nentries.create\n")
+                // A background refresh between import preview and confirmation
+                // must finish before the import takes ownership of the profile.
+                try FileManager.default.removeItem(at: gate)
+                let reading = directory.appendingPathComponent("reading")
+                try FileManager.default.removeItem(at: reading)
+                let refresh = Task { try await client.overviewRecent() }
+                try await wait { FileManager.default.fileExists(atPath: reading.path) }
+                let pendingImport = Task { try await client.runImport(Data(), profile: "test") }
+                try await wait { await client.backgroundReadHasWaitingAction }
+                try Data().write(to: gate)
+                _ = try await refresh.value
+                do {
+                    _ = try await pendingImport.value
+                    XCTFail("Only the bundled helper can own the profile")
+                } catch {
+                    XCTAssertEqual(error as? CoreClientError, .helperUnavailable)
+                }
                 await client.close()
             } catch {
                 try? Data().write(to: gate)

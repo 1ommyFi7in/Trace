@@ -29,11 +29,12 @@ enum TraceSpacing {
 }
 
 enum TraceRadius {
-    static let panel: CGFloat = 14
-    static let editor: CGFloat = 14
-    static let row: CGFloat = 10
-    static let control: CGFloat = 8
-    static let navigation: CGFloat = 13
+    static let badge: CGFloat = 9
+    static let control: CGFloat = 12
+    static let row: CGFloat = 14
+    static let navigation: CGFloat = 16
+    static let editor: CGFloat = 16
+    static let panel: CGFloat = 20
 }
 
 struct TraceControlStyle: ViewModifier {
@@ -365,9 +366,10 @@ enum TraceTheme {
     static let danger = adaptive(0x9d2943, 0xffadc1)
     static let warning = adaptive(0x78440d, 0xf5ca8c)
     static let paper = adaptive(0xffffff, 0x292929)
-    static let canvas = adaptive(0xeeeeee, 0x191919)
+    static let canvas = adaptive(0xf7f8fa, 0x191919)
+    static let contrastingCanvas = adaptive(0xeeeeee, 0x191919)
     static let line = adaptive(0xd6d6d6, 0x454545)
-    static let soft = adaptive(0xe6e6e6, 0x232323)
+    static let soft = adaptive(0xecedf1, 0x232323)
     static let muted = adaptive(0x535353, 0xb8b8b8)
     static let wash = adaptive(0x2568d4, 0x81b2fc).opacity(0.16)
 
@@ -411,7 +413,7 @@ struct TraceGlyph: View {
             .foregroundStyle(prominence == .increased ? Color.primary : tint)
             .frame(width: size, height: size)
             .background((prominence == .increased ? Color.primary : tint).opacity(0.13),
-                        in: RoundedRectangle(cornerRadius: size * 0.25))
+                        in: RoundedRectangle(cornerRadius: size / 3, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -459,7 +461,15 @@ extension View {
     }
 
     func traceSectionBackground() -> some View {
-        background(TraceTheme.canvas)
+        background { TraceSectionBackground() }
+    }
+}
+
+private struct TraceSectionBackground: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        contrast == .increased ? TraceTheme.contrastingCanvas : TraceTheme.canvas
     }
 }
 

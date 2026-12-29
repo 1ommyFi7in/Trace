@@ -271,7 +271,7 @@ struct DirectoryView: View {
             .foregroundStyle(tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
     }
 
     @ViewBuilder private func card(compact: Bool, page: Bool) -> some View {

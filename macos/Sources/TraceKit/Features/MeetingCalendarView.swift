@@ -492,7 +492,7 @@ struct MeetingCalendarView: View {
             .padding(.vertical, compact ? 7 : 10)
             .padding(.horizontal, TraceSpacing.inline)
             .foregroundStyle(color)
-            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
             .padding(.vertical, 5)
             .contentShape(Rectangle())
         }

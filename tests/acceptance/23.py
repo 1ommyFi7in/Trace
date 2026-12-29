@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import subprocess
 import tempfile
 import time
 
@@ -199,11 +198,7 @@ def check_work_tools(app, cluster, host, files, artifacts):
 def run(args):
     os.umask(0o077)
     host = TRACE['local_docker']()
-    if not args.built:
-        subprocess.run(['bash', 'scripts/build.sh', 'smoke'], cwd=ROOT,
-                       env=dict(os.environ, GOTELEMETRY='off'), check=True, timeout=210)
-    app = ROOT / 'build/smoke/Trace Smoke.app'
-    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+    app = TRACE['signed_smoke'](built=args.built)
     binary = app / 'Contents/Helpers/trace-core'
     with tempfile.TemporaryDirectory(prefix='trace-core-test-') as temporary, contextlib.ExitStack() as stack:
         root = Path(temporary).resolve()

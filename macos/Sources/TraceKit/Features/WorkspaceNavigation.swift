@@ -151,7 +151,7 @@ struct WorkspaceNavigation: View {
             Image(systemName: "link")
                 .font(.system(size: 16, weight: .bold))
                 .frame(width: isMenu ? 29 : 34, height: isMenu ? 29 : 34)
-                .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: 10))
+                .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: TraceRadius.control))
                 .accessibilityHidden(true)
             Text("Trace").font(.system(size: isMenu ? 21 : 25, weight: .bold))
                 .lineLimit(1).fixedSize()
@@ -161,7 +161,8 @@ struct WorkspaceNavigation: View {
     }
 
     private var search: some View {
-        Button {
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
+        return Button {
             model.presentCommandPalette(shared: model.sharedSearchScope != nil)
         } label: {
             HStack(spacing: 6) {
@@ -176,8 +177,11 @@ struct WorkspaceNavigation: View {
             .foregroundStyle(TraceTheme.muted)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 32)
-            .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: 9))
-            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.10)) }
+            .background(TraceTheme.paper, in: shape)
+            .overlay {
+                shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.65 : 0.10))
+                    .allowsHitTesting(false)
+            }
             .contentShape(Rectangle())
             .smokeRenderedLabel("sidebar-search")
         }

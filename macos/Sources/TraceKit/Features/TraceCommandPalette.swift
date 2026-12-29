@@ -203,9 +203,9 @@ struct TraceCommandPalette: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: TraceRadius.editor, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: TraceRadius.editor, style: .continuous)
                     .strokeBorder(TraceTheme.accent)
                     .allowsHitTesting(false)
             }

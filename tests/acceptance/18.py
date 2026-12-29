@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,14 +69,11 @@ def check_images(artifacts):
     return images
 
 
-def run(artifacts):
+def run(artifacts, *, built=False):
     os.umask(0o077)
     host = TRACE["local_docker"]()
     artifacts.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["bash", "scripts/build.sh", "smoke"], cwd=ROOT,
-                   env=dict(os.environ, GOTELEMETRY="off"), check=True, timeout=210)
-    app = ROOT / "build/smoke/Trace Smoke.app"
-    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True, timeout=20)
+    app = TRACE["signed_smoke"](built=built)
     TRACE["check_app_icon"](app)
     sdk = LAYOUT["linked_sdk"](app / "Contents/MacOS/Trace")
     binary = app / "Contents/Helpers/trace-core"
@@ -108,5 +104,6 @@ def run(artifacts):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, default=QA)
+    parser.add_argument('--built', action='store_true', help='Use the already built signed smoke app')
     args = parser.parse_args()
-    run(args.artifacts.resolve())
+    run(args.artifacts.resolve(), built=args.built)

@@ -71,7 +71,7 @@ public struct TraceSettingsView: View {
                                             .font(.system(size: 12, weight: .semibold))
                                             .padding(.horizontal, 10).frame(height: 32)
                                             .background(activeGroup == group ? model.controlTint.opacity(0.15) : TraceTheme.paper,
-                                                        in: RoundedRectangle(cornerRadius: 8))
+                                                        in: RoundedRectangle(cornerRadius: TraceRadius.control))
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
@@ -156,7 +156,7 @@ public struct TraceSettingsView: View {
                         Text(accent.title).font(.system(size: 12, weight: .medium))
                     }
                     .padding(.horizontal, 6).frame(height: 28)
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? accent.tint : Color.clear))
+                    .overlay(RoundedRectangle(cornerRadius: TraceRadius.control).strokeBorder(selected ? accent.tint : Color.clear))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

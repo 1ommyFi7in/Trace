@@ -25,6 +25,7 @@ IMPORT_KIT = {
     'backend/migrations/003_work_details.sql',
     'backend/migrations/verify_search.sql',
     'backend/migrations/verify_work_details.sql',
+    'scripts/trace_backup.py',
     'scripts/db.py', 'scripts/automatic_backup.py', 'scripts/storage_migrations.py',
     'scripts/meeting_import.py', 'scripts/obsidian_import.py', 'scripts/obsidian_vault.py',
     'scripts/import.sql', 'scripts/app_import.py',
@@ -104,6 +105,10 @@ def unpack_release(root):
     built = ROOT / 'build/release/Trace.app'
     built_info = plistlib.loads((built / 'Contents/Info.plist').read_bytes())
     version = built_info['CFBundleShortVersionString']
+    require(any(item['UTTypeIdentifier'] == 'local.trace.backup' and
+                'tracebackup' in item['UTTypeTagSpecification']['public.filename-extension']
+                for item in built_info.get('UTExportedTypeDeclarations', [])),
+            'В приложении отсутствует тип файла Trace Backup')
     source = built.parent / f'Trace-{version}-{platform.machine()}.zip'
     require(source.is_file(), 'Архив отсутствует после task release')
     archive = root / source.name
@@ -219,10 +224,18 @@ def launch_smoke(app, cluster, files, phase, host, artifacts):
         return result['snapshot']
 
 
-def run(artifacts):
+def signed_smoke(*, built):
+    if not built:
+        subprocess.run(['bash', 'scripts/build.sh', 'smoke'], cwd=ROOT,
+                       env=dict(os.environ, GOTELEMETRY='off'), check=True, timeout=210)
+    app = ROOT / 'build/smoke/Trace Smoke.app'
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+    return app
+
+
+def run(artifacts, *, built=False):
     os.umask(0o077)
     host = local_docker()
-    build_env = dict(os.environ, GOTELEMETRY='off')
     if artifacts is not None:
         artifacts = artifacts.resolve()
         artifacts.mkdir(parents=True, exist_ok=True)
@@ -230,9 +243,7 @@ def run(artifacts):
         root = Path(temporary).resolve()
         kit, archive = unpack_release(root)
         launch_release(kit, root)
-        subprocess.run(['bash', 'scripts/build.sh', 'smoke'], cwd=ROOT, env=build_env, check=True, timeout=180)
-        app = ROOT / 'build/smoke/Trace Smoke.app'
-        subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+        app = signed_smoke(built=built)
         check_app_icon(app)
 
         release_app = kit / 'Trace.app'
@@ -274,6 +285,7 @@ def run(artifacts):
         copy = Path((files / 'export-path.txt').read_text())
         require(copy.parent == exports and copy.is_file(), 'Экспорт не создал согласованный архив')
         metadata = db.unpack(copy, root / 'inspect.dump')
+        require(metadata['format'] == 2, 'Ожидалась бинарная копия Trace Backup v2')
         require(metadata['workspace'] == original['workspace'].lower(), 'Архив от другого рабочего пространства')
         a_rows = setup['rows'](a)
         a.compose('stop', 'db')
@@ -304,4 +316,6 @@ def run(artifacts):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--artifacts', type=Path, default=ROOT / 'build/qa/10')
-    run(parser.parse_args().artifacts)
+    parser.add_argument('--built', action='store_true', help='Use the already built signed smoke app')
+    args = parser.parse_args()
+    run(args.artifacts, built=args.built)

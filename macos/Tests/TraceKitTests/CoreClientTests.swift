@@ -195,6 +195,7 @@ final class CoreClientTests: XCTestCase {
         await transfer.inspect(URL(fileURLWithPath: "/tmp/fixture.tracebackup"))
         XCTAssertEqual(transfer.preview?.inspection.fingerprint, "approved")
         XCTAssertNotNil(transfer.preview?.inspection.manifest.date)
+        XCTAssertEqual(transfer.preview?.inspection.manifest.formatName, "Trace Backup v1 · ZIP")
         let restored = await transfer.restore()
         XCTAssertTrue(restored)
         XCTAssertNil(transfer.preview)

@@ -21,6 +21,7 @@ IMPORT_KIT = (
     'backend/migrations/003_work_details.sql',
     'backend/migrations/verify_search.sql',
     'backend/migrations/verify_work_details.sql',
+    'scripts/trace_backup.py',
     'scripts/db.py',
     'scripts/automatic_backup.py',
     'scripts/storage_migrations.py',
@@ -53,6 +54,8 @@ Python 3.9+ и запущенный Docker с Compose v2 и поддержкой
 
 Для переноса на другой Mac выберите «Экспорт базы…» на первом Mac и «Импорт базы…»
 на втором. Храните копию с личными записями и вложениями на зашифрованном носителе.
+Новые файлы .tracebackup записываются в двоичном формате v2. Копии v1 открываются
+в этой версии. Перед обновлением сохраните копию v1 для возврата к Trace 2.0.0.
 Восстановление переключает базу без слияния. Для отката выберите нужную базу
 в разделе «Вернуть предыдущие данные».
 

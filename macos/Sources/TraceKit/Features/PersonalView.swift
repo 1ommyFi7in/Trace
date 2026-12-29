@@ -234,7 +234,7 @@ private struct PersonalNotesView: View {
                                 .foregroundStyle(TraceTheme.accent)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(TraceTheme.wash, in: RoundedRectangle(cornerRadius: 6))
+                                .background(TraceTheme.wash, in: RoundedRectangle(cornerRadius: TraceRadius.badge))
                         }
                         Image(systemName: "chevron.right").foregroundStyle(TraceTheme.muted)
                     }

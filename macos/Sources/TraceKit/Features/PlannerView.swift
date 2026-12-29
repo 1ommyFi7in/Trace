@@ -247,10 +247,10 @@ struct PlannerView: View {
             .smokeRenderedLabel("planner-open:" + task.id.uuidString)
         }
         .padding(TraceSpacing.inline)
-        .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+        .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
         .overlay {
             if model.selection.contains(task.id) {
-                RoundedRectangle(cornerRadius: 7).strokeBorder(color).allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: TraceRadius.badge).strokeBorder(color).allowsHitTesting(false)
             }
         }
     }

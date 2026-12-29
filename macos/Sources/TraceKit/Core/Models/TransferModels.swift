@@ -9,6 +9,14 @@ public struct BackupManifest: Decodable, Sendable {
     public let created: String
     public let sha256: String
 
+    var formatName: String {
+        switch format {
+        case 1: "Trace Backup v1 · ZIP"
+        case 2: "Trace Backup v2 · бинарный"
+        default: "Trace Backup v\(format)"
+        }
+    }
+
     public var date: Date? {
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

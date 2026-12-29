@@ -461,7 +461,7 @@ struct OverviewView: View {
     private func badge(_ title: String, tint: Color) -> some View {
         Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(tint)
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
             .fixedSize()
     }
 
@@ -479,7 +479,7 @@ struct OverviewView: View {
                 Button("Задача") { openEntry(EntryDestination(linked)) }
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: 12))
+            .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: TraceRadius.editor))
         }
     }
 

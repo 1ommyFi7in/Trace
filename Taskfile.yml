@@ -17,7 +17,7 @@ tasks:
   help:
     silent: true
     cmds:
-      - echo 'task [build | release] | version | dist | debug | dev | run | doctor | check | status | prompt | agent | verify | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | clean'
+      - echo 'task [build | release] | version | dist | debug | dev | run | doctor | check | status | prompt | agent | verify TASK=NN | verify-release | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | clean'
   version:
     silent: true
     cmds:
@@ -111,9 +111,15 @@ tasks:
     cmds:
       - TASK={{.TASK | shellQuote}} python3 scripts/agent.py prompt
   verify:
+    desc: Проверить один сценарий (TASK=NN) без записи PASS
     silent: true
     cmds:
       - TASK={{.TASK | shellQuote}} python3 scripts/agent.py verify
+  verify-release:
+    desc: Проверить все сценарии один раз перед выпуском и записать PASS
+    silent: true
+    cmds:
+      - TASK={{.TASK | shellQuote}} python3 scripts/agent.py verify --release
   agent:
     silent: true
     cmds:

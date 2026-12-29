@@ -12,13 +12,57 @@ def demand(ok,msg):
 def num(task): return task.name[:2]
 def evidence(t): return STATE/(num(t)+'.json')
 def handoff(t): return Path('handoff')/(num(t)+'.md')
-def passed(t):
-    if not evidence(t).exists() or not handoff(t).is_file(): return False
-    r=json.loads(evidence(t).read_text())
-    return r.get('result')=='PASS' and r.get('spec')==hashlib.sha256(t.read_bytes()).hexdigest()
+
+
+def local_evidence(t):
+    return STATE / 'checked' / f'{num(t)}.json'
+
+
+def spec(t):
+    return hashlib.sha256(t.read_bytes()).hexdigest()
+
+
+def handoff_ready(t):
+    path = handoff(t)
+    if not path.is_file():
+        return False
+    lines = [line.strip() for line in path.read_text().splitlines()]
+    return ([line for line in lines if line.startswith('STATUS:')] == ['STATUS: READY']
+            and all(k in lines for k in ('## Изменения', '## Проверки', '## Ограничения', '## Дальше')))
+
+
+def record(path, t, result, checks, digest):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = dict(result=result, task=num(t), time=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                checks=checks, spec=digest)
+    tmp = path.with_suffix(f'.{os.getpid()}.tmp')
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def status(t):
+    if not handoff_ready(t):
+        return 'OPEN'
+    digest = spec(t)
+    local = local_evidence(t)
+    checked = False
+    if local.is_file():
+        current = json.loads(local.read_text())
+        if current.get('spec') == digest:
+            # An interrupted retry must not advance the queue on stale evidence.
+            if current.get('result') != 'CHECKED':
+                return 'OPEN'
+            checked = True
+    if evidence(t).is_file():
+        release = json.loads(evidence(t).read_text())
+        if release.get('result') == 'PASS' and release.get('spec') == digest:
+            return 'PASS'
+    return 'CHECKED' if checked else 'OPEN'
+
+
 def select():
     name=os.getenv('TASK','next')
-    if name=='next': return next((t for t in QUEUE if not passed(t)),None)
+    if name=='next': return next((t for t in QUEUE if status(t) == 'OPEN'),None)
     t=next((x for x in QUEUE if num(x)==name),None)
     demand(t,'Нет такой задачи. Используй TASK=01, 02 …')
     return t
@@ -28,7 +72,7 @@ def prompt(t, *, continue_queue=False):
     scope = f'Выполни только задачу {num(t)}.'
     if continue_queue:
         scope = (
-            f'Начни с задачи {num(t)}. После PASS продолжай по AGENTS.md '
+            f'Начни с задачи {num(t)}. После CHECKED или PASS продолжай по AGENTS.md '
             'до конца очереди или реального блокера.'
         )
     return f"""Работай в текущем репозитории Trace. Прочитай AGENTS.md, README.md, docs/ARCHITECTURE.md,
@@ -37,43 +81,104 @@ docs/CONTRACTS.md, docs/TESTING.md{', '+str(prev) if pos else ''} и {t}. {scope
 «## Точка продолжения» в текущем билете. Укажи следующий шаг и актуальный номер его строки в билете.
 Проверь реальный код и состояние git. Сохрани чужие изменения. Напиши тесты, реализуй,
 запусти проверки, разбери ошибки и исправь причины. Подготовь {handoff(t)}, включая
-результаты и ограничения. Запусти task verify TASK={num(t)}. Если окружение не позволяет
+результаты и ограничения. Для отдельного сценария запусти task verify TASK={num(t)}.
+Проверь CHECKED или PASS через task status. Для CHECKED нужен handoff со статусом READY.
+Проверяй только затронутые сценарии. До подготовки релиза не запускай полную регрессию,
+даже если в старом билете указан полный прогон. Только перед выпуском используй
+task verify-release для общего PASS. Если окружение не позволяет
 проверить результат, опиши BLOCKED и точную команду для повтора. Не редактируй .agent,
 не запускай рекурсивно task agent. Не трогай prod и личные данные.\n\n"""+t.read_text()
-def verify(t):
-    n=int(num(t))
-    STATE.mkdir(exist_ok=True)
-    evidence(t).unlink(missing_ok=True)
-    demand(all(passed(p) for p in QUEUE[:n-1]),'Сначала пройди предыдущие задачи')
-    cmds=[['task','check'],['task','doctor'],['task','test-db']]
-    if n>=2: cmds.append(['task','test-go'])
-    if n>=3: cmds.extend([['task','test-swift'],['task','debug']])
-    if n>=10: cmds.append(['task','release'])
-    for i in range(2,n+1):
-        script=Path('tests/acceptance')/f'{i:02d}.py'
-        demand(script.is_file(),f'Нет приёмочного теста {script}')
-        cmds.append([sys.executable,str(script)])
-    for c in cmds:
-        print('+',' '.join(c),flush=True)
-        subprocess.run(c,check=True)
-    h=handoff(t)
-    demand(h.is_file() and all(k in h.read_text() for k in ('## Изменения','## Проверки','## Ограничения','## Дальше')),'Нужен handoff по шаблону')
-    demand('STATUS: READY' in h.read_text() and 'STATUS: BLOCKED' not in h.read_text(),'Задача заблокирована')
-    data=dict(result='PASS',task=num(t),time=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              checks=cmds,spec=hashlib.sha256(t.read_bytes()).hexdigest())
-    tmp=STATE/(num(t)+'.tmp')
-    tmp.write_text(json.dumps(data,indent=2))
-    tmp.replace(evidence(t))
-    print('PASS',num(t))
+
+
+# Tickets with a signed smoke app. CLI invocations build it by default. A release
+# reuses only the binaries built earlier in this same, sequential invocation.
+SMOKE = {10, 11, 12, 13, 15, 16, 18, 19, *range(20, LAST_TASK + 1)}
+DEBUG = {3, 5, 7}
+RELEASE = {10, 11, 12, 13, 20}
+
+
+def acceptance(n, *flags):
+    script = Path('tests/acceptance') / f'{n:02d}.py'
+    demand(script.is_file(), f'Нет приёмочного теста {script}')
+    return [sys.executable, str(script), *flags]
+
+
+def selected_checks(n):
+    if n == 1:
+        return [['task', 'test-db']]
+    cmds = []
+    if n in DEBUG:
+        cmds.append(['task', 'debug'])
+    if n in RELEASE:
+        cmds.append(['task', 'release'])
+    return [*cmds, acceptance(n)]
+
+
+def release_checks():
+    cmds = [['task', step] for step in
+            ('check', 'doctor', 'test-db', 'test-go', 'test-swift', 'debug', 'release')]
+    cmds.append(['bash', 'scripts/build.sh', 'smoke'])
+    for n in range(2, LAST_TASK + 1):
+        # 05 normally replays 03 with quick entry. Exercise both in one launch.
+        flags = {3: ['--quick-check'], 5: ['--inbox-only']}.get(n, [])
+        if n == 9 or n in SMOKE:
+            flags.append('--built')
+        cmds.append(acceptance(n, *flags))
+    return cmds
+
+
+def release_specs():
+    for t in QUEUE:
+        demand(handoff_ready(t), f'Нужен {handoff(t)} по шаблону со статусом READY')
+    return {num(t): spec(t) for t in QUEUE}
+
+
+def verify(t=None, *, release=False):
+    if release:
+        specs = release_specs()
+        cmds = release_checks()
+    else:
+        digest = spec(t)
+        record(local_evidence(t), t, 'OPEN', [], digest)
+        cmds = selected_checks(int(num(t)))
+    for cmd in cmds:
+        print('+', ' '.join(cmd), flush=True)
+        subprocess.run(cmd, check=True)
+    if not release:
+        demand(spec(t) == digest, 'Билет изменён во время проверки')
+        record(local_evidence(t), t, 'CHECKED', cmds, digest)
+        if handoff_ready(t):
+            print(f'CHECKED {num(t)} — проверен один сценарий')
+        else:
+            print(f'OK {num(t)} — сценарий пройден. Билет OPEN до готовности {handoff(t)}')
+        return
+    demand(specs == release_specs(), 'Во время прогона изменились билеты')
+    # A fresh checkout needs one pass over the suite, not 26 cumulative runs.
+    for task in QUEUE:
+        record(evidence(task), task, 'PASS', cmds, specs[num(task)])
+        local_evidence(task).unlink(missing_ok=True)
+        print('PASS', num(task))
+
+
 def run():
     demand([num(t) for t in QUEUE]==[f'{i:02d}' for i in range(1,LAST_TASK+1)],
            f'Ожидались задачи 01–{LAST_TASK}')
     action=sys.argv[1]
     if action=='status':
-        for t in QUEUE: print('PASS' if passed(t) else 'OPEN',t.stem)
+        for t in QUEUE: print(status(t), t.stem)
         return
+    if action == 'verify' and sys.argv[2:] == ['--release']:
+        demand(os.getenv('TASK', 'next') == 'next', 'Для проверки выпуска убери TASK=NN')
+        verify(release=True)
+        return
+    demand(len(sys.argv) == 2, 'Проверь аргументы команды')
     t=select()
-    if not t: print(f'Все задачи отмечены PASS. Для регрессии: task verify TASK={LAST_TASK}'); return
+    if not t:
+        if all(status(t) == 'PASS' for t in QUEUE):
+            print('Все задачи отмечены PASS.')
+        else:
+            print('В очереди нет OPEN. Перед выпуском используй task verify-release.')
+        return
     if action=='prompt':
         print(prompt(t, continue_queue=os.getenv('TASK','next')=='next'))
         return
@@ -91,13 +196,19 @@ def run():
     for _ in range(count):
         t=select()
         if not t: break
-        demand(all(passed(p) for p in QUEUE[:QUEUE.index(t)]),'Не пройдены предыдущие задачи')
+        demand(all(status(p) != 'OPEN' for p in QUEUE[:QUEUE.index(t)]),'Не пройдены предыдущие задачи')
         flags=['--model',model] if model else []
         cmd=adapters[engine]+flags+[prompt(t)] if engine=='codex' else [engine]+flags+['-p',prompt(t)]
         print('START',num(t),engine,model or 'default',flush=True)
-        evidence(t).unlink(missing_ok=True)
-        subprocess.run(cmd,check=True,env=dict(os.environ,TRACE_AGENT_ACTIVE='1'))
-        demand(passed(t),f'Нет PASS. Проверь handoff, изменения и запусти task verify TASK={num(t)} в разрешённой среде.')
+        record(local_evidence(t), t, 'OPEN', [], spec(t))
+        try:
+            subprocess.run(cmd, check=True, env=dict(os.environ, TRACE_AGENT_ACTIVE='1'))
+            demand(status(t) != 'OPEN', f'Нет PASS или CHECKED для {num(t)}. Нужны проверка и handoff READY.')
+        except (OSError, subprocess.CalledProcessError):
+            record(local_evidence(t), t, 'OPEN', [], spec(t))
+            raise
+
+
 if __name__=='__main__':
     try: run()
     except (OSError,subprocess.CalledProcessError) as e:

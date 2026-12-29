@@ -1,4 +1,4 @@
-// Package backup implements the portable Trace v1 archive and PostgreSQL transfer.
+// Package backup implements portable Trace backups and PostgreSQL transfer.
 package backup
 
 import (
@@ -52,8 +52,8 @@ type Inspection struct {
 	Fingerprint string   `json:"fingerprint"`
 }
 
-func (m Manifest) valid(maxSchema int) bool {
-	if m.Product != "Trace" || m.Format != 1 || m.PG != 17 || m.Schema < 1 || m.Schema > maxSchema ||
+func (m Manifest) valid(format int) bool {
+	if m.Product != "Trace" || m.Format != format || m.PG != 17 || m.Schema < 1 ||
 		!workspaceID.MatchString(m.Workspace) || !sha256Hex.MatchString(m.SHA256) || !utcStamp.MatchString(m.Created) {
 		return false
 	}
@@ -67,9 +67,12 @@ func newInspection(m Manifest) Inspection {
 	return Inspection{Manifest: m, Fingerprint: hex.EncodeToString(sum[:])}
 }
 
-// Read validates both ZIP members. If dst is supplied, it receives the same
-// verified dump bytes that are subsequently handed to pg_restore.
+// Read validates a Trace binary archive or legacy ZIP. dst must be a temporary
+// file: its contents are safe to pass to pg_restore only after Read succeeds.
 func Read(ctx context.Context, path string, dst *os.File, expected string, maxSchema int) (Inspection, error) {
+	if err := ctx.Err(); err != nil {
+		return Inspection{}, err
+	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Inspection{}, err
@@ -79,7 +82,22 @@ func Read(ctx context.Context, path string, dst *os.File, expected string, maxSc
 	if err != nil || !info.Mode().IsRegular() {
 		return Inspection{}, ErrArchive
 	}
-	z, err := zip.NewReader(f, info.Size())
+	var signature [8]byte
+	if _, err := f.ReadAt(signature[:], 0); err != nil {
+		return Inspection{}, ErrArchive
+	}
+	switch {
+	case string(signature[:]) == binaryMagic:
+		return readBinary(ctx, f, info.Size(), dst, expected, maxSchema)
+	case string(signature[:4]) == "PK\x03\x04":
+		return readLegacy(ctx, f, info.Size(), dst, expected, maxSchema)
+	default:
+		return Inspection{}, ErrArchive
+	}
+}
+
+func readLegacy(ctx context.Context, f *os.File, size int64, dst *os.File, expected string, maxSchema int) (Inspection, error) {
+	z, err := zip.NewReader(f, size)
 	if err != nil || len(z.File) != 2 {
 		return Inspection{}, ErrArchive
 	}
@@ -106,28 +124,32 @@ func Read(ctx context.Context, path string, dst *os.File, expected string, maxSc
 	if err != nil {
 		return Inspection{}, ErrArchive
 	}
-	m, err := parseManifest(data, maxSchema)
+	m, err := parseManifest(data, maxSchema, 1)
 	if err != nil {
 		return Inspection{}, err
-	}
-	result := newInspection(m)
-	if expected != "" && result.Fingerprint != expected {
-		return Inspection{}, ErrChanged
 	}
 	r, err := dump.Open()
 	if err != nil {
 		return Inspection{}, ErrArchive
 	}
 	defer r.Close()
+	return verifyDump(ctx, r, dump.UncompressedSize64, dst, m, expected)
+}
+
+func verifyDump(ctx context.Context, r io.Reader, size uint64, dst *os.File, m Manifest, expected string) (Inspection, error) {
+	result := newInspection(m)
+	if expected != "" && result.Fingerprint != expected {
+		return Inspection{}, ErrChanged
+	}
 	sum := sha256.New()
 	var out io.Writer = sum
 	if dst != nil {
-		if err := checkSpace(dst.Name(), dump.UncompressedSize64); err != nil {
+		if err := checkSpace(dst.Name(), size); err != nil {
 			return Inspection{}, err
 		}
 		out = io.MultiWriter(dst, sum)
 	}
-	writer := &limitedWriter{ctx: ctx, out: out, remaining: int64(dump.UncompressedSize64)}
+	writer := &limitedWriter{ctx: ctx, out: out, remaining: int64(size)}
 	count, err := io.Copy(writer, r)
 	if err != nil {
 		if isArchiveReadError(err) {
@@ -135,13 +157,16 @@ func Read(ctx context.Context, path string, dst *os.File, expected string, maxSc
 		}
 		return Inspection{}, err
 	}
-	if count != int64(dump.UncompressedSize64) || hex.EncodeToString(sum.Sum(nil)) != m.SHA256 {
+	if err := ctx.Err(); err != nil {
+		return Inspection{}, err
+	}
+	if count != int64(size) || hex.EncodeToString(sum.Sum(nil)) != m.SHA256 {
 		return Inspection{}, ErrArchive
 	}
 	return result, nil
 }
 
-func parseManifest(data []byte, maxSchema int) (Manifest, error) {
+func parseManifest(data []byte, maxSchema, format int) (Manifest, error) {
 	var m Manifest
 	if !json.Valid(data) {
 		return m, ErrArchive
@@ -170,7 +195,7 @@ func parseManifest(data []byte, maxSchema int) (Manifest, error) {
 			return m, ErrArchive
 		}
 	}
-	if count != len(fields) || json.Unmarshal(data, &m) != nil || !m.valid(maxSchema) {
+	if count != len(fields) || json.Unmarshal(data, &m) != nil || !m.valid(format) || m.Schema > maxSchema {
 		return m, ErrArchive
 	}
 	return m, nil
@@ -188,32 +213,6 @@ func memberBytes(member *zip.File) ([]byte, error) {
 func isArchiveReadError(err error) bool {
 	return errors.Is(err, zip.ErrChecksum) || errors.Is(err, zip.ErrFormat) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrLimit)
-}
-
-func writeArchive(ctx context.Context, dst, dump *os.File, m Manifest) error {
-	z := zip.NewWriter(dst)
-	data, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	member, err := z.CreateHeader(&zip.FileHeader{Name: "manifest.json", Method: zip.Store})
-	if err != nil {
-		return err
-	}
-	if _, err := member.Write(data); err != nil {
-		return err
-	}
-	member, err = z.CreateHeader(&zip.FileHeader{Name: "database.dump", Method: zip.Store})
-	if err != nil {
-		return err
-	}
-	if _, err := dump.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if _, err := io.Copy(&limitedWriter{ctx: ctx, out: member, remaining: MaxDump}, dump); err != nil {
-		return err
-	}
-	return z.Close()
 }
 
 type limitedWriter struct {
@@ -251,7 +250,7 @@ func checkSpace(path string, needed uint64) error {
 
 func dumpManifest(workspace string, schema int, timestamp time.Time, hash hash.Hash) Manifest {
 	return Manifest{
-		Product: "Trace", Format: 1, PG: 17, Schema: schema, Workspace: workspace,
+		Product: "Trace", Format: binaryFormat, PG: 17, Schema: schema, Workspace: workspace,
 		Created: strings.Replace(timestamp.UTC().Format(time.RFC3339Nano), "Z", "+00:00", 1),
 		SHA256:  hex.EncodeToString(hash.Sum(nil)),
 	}

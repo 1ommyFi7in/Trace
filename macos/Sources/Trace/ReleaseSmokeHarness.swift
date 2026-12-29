@@ -182,6 +182,15 @@ struct ReleaseSmokeHarness {
             }
             let observe: ReleaseSmokeModel.Observe = { step, label in
                 do {
+                    if step == "import-preview" {
+                        // Test the app's reveal before any accessibility lookup can scroll to it.
+                        _ = try await wait("restore_button_visible") { () -> Bool? in
+                            guard let button = visibleLabel(label, window: window),
+                                  button.visibleRect.width >= button.bounds.width - 1,
+                                  button.visibleRect.height >= button.bounds.height - 1 else { return nil }
+                            return true
+                        }
+                    }
                     try await checkRendered(window, step: step, label: label)
                 } catch {
                     try? await capture(window, name: "failed-" + step)
@@ -1509,7 +1518,7 @@ struct ReleaseSmokeHarness {
         }
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if ["source", "destination", "layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
             image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
         } else {
@@ -2287,7 +2296,14 @@ extension ReleaseSmokeHarness {
             input["workspace"] = workspace.uuidString.lowercased()
             input["database"] = database
             let payload = try JSONSerialization.data(withJSONObject: input)
-            let response = try await model.runImport(payload)
+            let response: Data
+            do {
+                response = try await model.runImport(payload)
+            } catch {
+                let operation = fields["kind"] as? String ?? "unknown"
+                let reason = (error as? CoreClientError).map { String(describing: $0) } ?? "transport"
+                throw ReleaseSmokeModel.Failure.check("patch20_\(operation)_\(status)_\(reason)")
+            }
             guard let reply = try JSONSerialization.jsonObject(with: response) as? [String: Any],
                   reply["status"] as? String == status else {
                 throw ReleaseSmokeModel.Failure.check("patch20_import_" + (fields["kind"] as? String ?? "") + "_" + status)

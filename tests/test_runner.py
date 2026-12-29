@@ -1,84 +1,46 @@
 """Simulate CLI exit statuses, never execute a model or change actual progress."""
-import hashlib,json,os,subprocess,tempfile,shutil,unittest,sys
+import hashlib,json,os,subprocess,tempfile,shutil,unittest
 import base64
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
 ROOT=Path(__file__).resolve().parents[1]
 class Runner(unittest.TestCase):
-    def test_prompt_scope(self):
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            (repo / 'scripts').mkdir()
-            shutil.copyfile(ROOT / 'scripts/agent.py', repo / 'scripts/agent.py')
-            shutil.copytree(ROOT / 'tasks', repo / 'tasks')
-            env = os.environ.copy()
-            env.pop('TASK', None)
-            for task in (None, 'next', '02', '20', '21', '22', '23', '24', '25', '26'):
-                with self.subTest(task=task):
-                    if task is not None:
-                        env['TASK'] = task
-                    output = subprocess.check_output(
-                        [sys.executable, 'scripts/agent.py', 'prompt'],
-                        cwd=repo, env=env, text=True,
-                    )
-                    self.assertIn('«## Точка продолжения»', output)
-                    self.assertIn('номер его строки в билете', output)
-                    if task in ('02', '20', '21', '22', '23', '24', '25', '26'):
-                        self.assertIn(f'Выполни только задачу {task}.', output)
-                        self.assertNotIn('После PASS продолжай', output)
-                        if task == '20':
-                            self.assertIn('handoff/19.md', output)
-                            self.assertIn('tasks/20-macos27-liquid-glass.md', output)
-                            self.assertIn('task verify TASK=20', output)
-                        if task == '21':
-                            self.assertIn('handoff/20.md', output)
-                            self.assertIn('tasks/21-workspace-design.md', output)
-                            self.assertIn('task verify TASK=21', output)
-                        if task == '22':
-                            self.assertIn('handoff/21.md', output)
-                            self.assertIn('tasks/22-smart-input-security.md', output)
-                            self.assertIn('task verify TASK=22', output)
-                        if task == '23':
-                            self.assertIn('handoff/22.md', output)
-                            self.assertIn('tasks/23-project-summary.md', output)
-                            self.assertIn('task verify TASK=23', output)
-                        if task == '24':
-                            self.assertIn('handoff/23.md', output)
-                            self.assertIn('tasks/24-planning-tools.md', output)
-                            self.assertIn('task verify TASK=24', output)
-                        if task == '25':
-                            self.assertIn('handoff/24.md', output)
-                            self.assertIn('tasks/25-impeccable-workspace.md', output)
-                            self.assertIn('task verify TASK=25', output)
-                        if task == '26':
-                            self.assertIn('handoff/25.md', output)
-                            self.assertIn('tasks/26-glass-workspace.md', output)
-                            self.assertIn('task verify TASK=26', output)
-                    else:
-                        self.assertIn('Начни с задачи 01.', output)
-                        self.assertIn('После PASS продолжай по AGENTS.md', output)
-                        self.assertNotIn('Выполни только задачу 01.', output)
-
-    def test_task_selector(self):
+    def test_prompt_scope_and_task_selector(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             (repo / 'scripts').mkdir()
             shutil.copyfile(ROOT / 'scripts/agent.py', repo / 'scripts/agent.py')
             shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
             shutil.copytree(ROOT / 'tasks', repo / 'tasks')
-            env = dict(os.environ, TASK='02')
-            for selector, expected in (([], '02'), (['TASK=26'], '26'), (['TASK=03'], '03')):
-                output = subprocess.check_output(
-                    ['task', 'prompt', *selector], cwd=repo, env=env, text=True,
-                    stdin=subprocess.DEVNULL,
-                )
-                self.assertIn(f'Выполни только задачу {expected}.', output)
-            env.pop('TASK')
-            output = subprocess.check_output(
-                ['task', 'prompt'], cwd=repo, env=env, text=True, stdin=subprocess.DEVNULL,
-            )
-            self.assertIn('Начни с задачи 01.', output)
+            for default, override in [(None, None), ('next', None), ('02', None),
+                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26'))]:
+                with self.subTest(default=default, override=override):
+                    env = os.environ.copy()
+                    env.pop('TASK', None)
+                    if default:
+                        env['TASK'] = default
+                    task = override or default
+                    command = ['task', 'prompt']
+                    if override:
+                        command.append(f'TASK={override}')
+                    output = subprocess.check_output(
+                        command, cwd=repo, env=env, text=True, stdin=subprocess.DEVNULL,
+                    )
+                    self.assertIn('«## Точка продолжения»', output)
+                    self.assertIn('номер его строки в билете', output)
+                    self.assertIn('Только перед выпуском', output)
+                    if task not in (None, 'next'):
+                        spec = next((repo / 'tasks').glob(f'{task}-*.md'))
+                        self.assertIn(f'Выполни только задачу {task}.', output)
+                        self.assertNotIn('После CHECKED или PASS продолжай', output)
+                        self.assertIn(f'handoff/{int(task)-1:02d}.md', output)
+                        self.assertIn(f'tasks/{spec.name}', output)
+                        self.assertIn(f'task verify TASK={task}', output)
+                    else:
+                        self.assertIn('Начни с задачи 01.', output)
+                        self.assertIn('После CHECKED или PASS продолжай по AGENTS.md', output)
+                        self.assertNotIn('Выполни только задачу 01.', output)
 
     def test_engines(self):
         with tempfile.TemporaryDirectory() as td:
@@ -114,77 +76,120 @@ exit 1
                     self.assertIn('tasks/01-storage.md',args)
                     self.assertNotIn('tasks/02-core.md',args)
                     self.assertIn('Выполни только задачу 01.',args)
-                    self.assertNotIn('После PASS продолжай',args)
+                    self.assertNotIn('После CHECKED или PASS продолжай',args)
                     self.assertFalse((repo/'.agent/01.json').exists())
 
-    def test_release_and_acceptance_order_for_tasks_10_through_26(self):
+    def test_targeted_and_release_plans(self):
+        # Exercise only a temporary CLI fixture. Never launch Trace, model tools or Docker.
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             (repo / 'scripts').mkdir()
-            shutil.copyfile(ROOT / 'scripts/agent.py', repo / 'scripts/agent.py')
-            shutil.copytree(ROOT / 'tasks', repo / 'tasks')
-            (repo / '.agent').mkdir()
             (repo / 'handoff').mkdir()
+            shutil.copyfile(ROOT / 'scripts/agent.py', repo / 'scripts/agent.py')
+            shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
+            shutil.copytree(ROOT / 'tasks', repo / 'tasks')
             acceptance = repo / 'tests/acceptance'
             acceptance.mkdir(parents=True)
-            for spec in sorted((repo / 'tasks').glob('*.md')):
+            specs = sorted((repo / 'tasks').glob('*.md'))
+            for spec in specs:
                 task = spec.name[:2]
                 (repo / 'handoff' / f'{task}.md').write_text(
                     'STATUS: READY\n## Изменения\n## Проверки\n## Ограничения\n## Дальше\n'
                 )
-                if task < '10':
-                    (repo / '.agent' / f'{task}.json').write_text(json.dumps({
-                        'result': 'PASS', 'spec': hashlib.sha256(spec.read_bytes()).hexdigest(),
-                    }))
                 if task != '01':
                     (acceptance / f'{task}.py').write_text(
-                        f"with open('commands', 'a') as log:\n    log.write('acceptance {task}\\n')\n"
+                        "import sys\nwith open('commands', 'a') as log:\n"
+                        f"    print('acceptance {task}', *sys.argv[1:], file=log)\n"
                     )
+            task_cli = shutil.which('task')
             fake_task = repo / 'task'
             fake_task.write_text('#!/bin/sh\nprintf "task %s\\n" "$1" >> commands\n')
             fake_task.chmod(0o700)
-            driver = [sys.executable, 'scripts/agent.py']
+            (repo / 'scripts/build.sh').write_text('echo "build $1" >> commands\n')
             env = dict(os.environ, PATH=str(repo)+os.pathsep+os.environ['PATH'], TASK='next')
-            status = subprocess.check_output(driver + ['status'], cwd=repo, env=env, text=True)
-            self.assertIn('OPEN 11-liquid-glass', status)
-            self.assertIn('OPEN 12-usability', status)
-            self.assertIn('OPEN 13-macos-layout', status)
-            self.assertIn('OPEN 14-meeting-import', status)
-            self.assertIn('OPEN 15-reminders', status)
-            self.assertIn('OPEN 16-focus-markdown', status)
-            self.assertIn('OPEN 17-obsidian-import', status)
-            self.assertIn('OPEN 18-adaptive-workspace', status)
-            self.assertIn('OPEN 19-shared-search', status)
-            self.assertIn('OPEN 20-macos27-liquid-glass', status)
-            self.assertIn('OPEN 21-workspace-design', status)
-            self.assertIn('OPEN 22-smart-input-security', status)
-            self.assertIn('OPEN 23-project-summary', status)
-            self.assertIn('OPEN 24-planning-tools', status)
-            self.assertIn('OPEN 25-impeccable-workspace', status)
-            self.assertIn('OPEN 26-glass-workspace', status)
+
+            env.pop('TRACE_AGENT_ACTIVE', None)
+
+            def invoke(*args, success=True):
+                result = subprocess.run([task_cli, *args], cwd=repo, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+                return result.stdout + result.stderr
+
             commands = repo / 'commands'
-            expected_task = [f'task {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
-                                                         'test-swift', 'debug', 'release')]
-            for task in range(10, 27):
+            status = invoke('status')
+            for spec in specs:
+                self.assertIn(f'OPEN {spec.stem}', status)
+            for task, expected in {
+                '01': ['task test-db'], '05': ['task debug', 'acceptance 05'],
+                '10': ['task release', 'acceptance 10'], '26': ['acceptance 26'],
+            }.items():
                 with self.subTest(task=task):
-                    result = subprocess.check_output(
-                        driver + ['verify'], cwd=repo, env=dict(env, TASK=str(task)), text=True,
-                    )
-                    self.assertIn(f'PASS {task}', result)
-                    self.assertEqual(commands.read_text().splitlines(), expected_task + [
-                        f'acceptance {n:02d}' for n in range(2, task + 1)
-                    ])
+                    self.assertIn(f'CHECKED {task}', invoke('verify', f'TASK={task}'))
+                    self.assertEqual(commands.read_text().splitlines(), expected)
                     commands.unlink()
-                    if task < 26:
-                        prompt = subprocess.check_output(driver + ['prompt'], cwd=repo, env=env, text=True)
-                        self.assertIn(f'task verify TASK={task + 1}', prompt)
-            prompt = subprocess.check_output(driver + ['prompt'], cwd=repo, env=env, text=True)
-            self.assertIn('Все задачи отмечены PASS', prompt)
-            self.assertIn('task verify TASK=26', prompt)
+                    self.assertFalse((repo / f'.agent/{task}.json').exists())
+                    self.assertIn(f'CHECKED {task}-', invoke('status'))
+            invoke('verify', 'TASK=27', success=False)
+            invoke('verify-release', 'TASK=05', success=False)
+            self.assertFalse(commands.exists())
+
+            # A local success advances only when the current spec and handoff remain valid.
+            self.assertIn('Начни с задачи 02.', invoke('prompt'))
+            handoff = repo / 'handoff/01.md'
+            ready = handoff.read_text()
+            handoff.write_text(ready.replace('READY', 'BLOCKED'))
+            self.assertIn('Начни с задачи 01.', invoke('prompt'))
+            invoke('verify-release', success=False)
+            handoff.write_text(ready)
+            first = specs[0].read_text()
+            specs[0].write_text(first + '\nchanged')
+            self.assertIn('Начни с задачи 01.', invoke('prompt'))
+            specs[0].write_text(first)
+
+            # Simulate the CLI in this disposable checkout. A child exiting with failure
+            # after its own successful test cannot authorize another model session.
+            child = repo / 'codex'
+            child.write_text('#!/bin/sh\nset -e\npython3 scripts/agent.py verify\n'
+                             'if test -f abort; then exit 8; fi\n')
+            child.chmod(0o700)
+            batch = invoke('agent', 'ENGINE=codex', 'COUNT=2')
+            self.assertIn('START 02', batch)
+            self.assertIn('START 03', batch)
+            self.assertEqual(commands.read_text().splitlines(),
+                             ['acceptance 02', 'task debug', 'acceptance 03'])
+            (repo / 'abort').touch()
+            aborted = invoke('agent', 'ENGINE=codex', 'COUNT=2', success=False)
+            self.assertIn('START 04', aborted)
+            self.assertNotIn('START 06', aborted)
+            self.assertIn('Начни с задачи 04.', invoke('prompt'))
+            commands.unlink()
+
+            release = invoke('verify-release')
+            expected = [f'task {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
+                                                    'test-swift', 'debug', 'release')]
+            expected.append('build smoke')
+            for n in range(2, 27):
+                option = {3: ' --quick-check', 5: ' --inbox-only'}.get(n, '')
+                if n >= 9 and n not in (14, 17):
+                    option = ' --built'
+                expected.append(f'acceptance {n:02d}{option}')
+            self.assertEqual(commands.read_text().splitlines(), expected)
+            self.assertIn('Все задачи отмечены PASS', invoke('prompt'))
+            for spec in specs:
+                task = spec.name[:2]
+                self.assertIn(f'PASS {task}', release)
+                stamp = json.loads((repo / f'.agent/{task}.json').read_text())
+                self.assertEqual(stamp['spec'], hashlib.sha256(spec.read_bytes()).hexdigest())
+
+            # Never stamp a partial run or destroy the previous successful release evidence.
+            before = {p: p.read_bytes() for p in (repo / '.agent').glob('*.json')}
+            (acceptance / '02.py').write_text('raise SystemExit(7)\n')
+            invoke('verify', 'TASK=02', success=False)
+            self.assertIn('Начни с задачи 02.', invoke('prompt'))
+            invoke('verify-release', success=False)
+            self.assertEqual(before, {p: p.read_bytes() for p in (repo / '.agent').glob('*.json')})
             (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/27-impeccable-workspace.md')
-            invalid = subprocess.run(driver + ['status'], cwd=repo, env=env, capture_output=True, text=True)
-            self.assertNotEqual(invalid.returncode, 0)
-            self.assertIn('Ожидались задачи 01–26', invalid.stderr)
+            self.assertIn('Ожидались задачи 01–26', invoke('status', success=False))
 
 
 class SmokeRunner(unittest.TestCase):

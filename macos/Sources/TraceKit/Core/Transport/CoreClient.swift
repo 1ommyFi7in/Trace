@@ -88,6 +88,16 @@ public actor CoreClient {
     }
     #endif
 
+    // One foreground operation may follow a read. Never queue behind a write
+    // or repeat an import whose transaction could already have committed.
+    private func waitForBackgroundRead() async throws {
+        guard waitingForBackgroundRead == nil else { throw CoreClientError.busy }
+        await withCheckedContinuation { waitingForBackgroundRead = $0 }
+        interactiveScheduled = false
+        try Task.checkCancellation()
+        guard !closed else { throw CoreClientError.closed }
+    }
+
     private func request<Params: Encodable & Sendable, Result: Decodable & Sendable>(
         _ method: String, params: Params, timeout: Duration,
         progress: (@Sendable (TransferProgress) -> Void)?, backgroundRead: Bool
@@ -95,11 +105,7 @@ public actor CoreClient {
         try Task.checkCancellation()
         guard !closed else { throw CoreClientError.closed }
         if !backgroundRead && backgroundReadInProgress {
-            guard waitingForBackgroundRead == nil else { throw CoreClientError.busy }
-            await withCheckedContinuation { waitingForBackgroundRead = $0 }
-            interactiveScheduled = false
-            try Task.checkCancellation()
-            guard !closed else { throw CoreClientError.closed }
+            try await waitForBackgroundRead()
         }
         guard !requestInProgress, !interactiveScheduled, importTask == nil else { throw CoreClientError.busy }
         if awaitingWorkspaceRefresh && method != "hello" && method != "health" {
@@ -184,7 +190,11 @@ public actor CoreClient {
     // The converter owns the profile until its process exits. In particular,
     // the Obsidian transaction needs an exclusive maintenance lock.
     func runImport(_ request: Data, profile: String) async throws -> Data {
+        try Task.checkCancellation()
         guard !closed else { throw CoreClientError.closed }
+        if backgroundReadInProgress {
+            try await waitForBackgroundRead()
+        }
         guard !requestInProgress, !interactiveScheduled, !awaitingWorkspaceRefresh,
               importTask == nil else { throw CoreClientError.busy }
         let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")

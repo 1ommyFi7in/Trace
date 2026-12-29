@@ -24,7 +24,7 @@ struct FocusInspector: View {
         }
         .padding(17)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: 12))
+        .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: TraceRadius.editor))
     }
 
     private func field(_ title: String, value: String) -> some View {

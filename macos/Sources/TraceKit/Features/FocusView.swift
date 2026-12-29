@@ -225,13 +225,14 @@ struct FocusView: View {
     }
 
     private func filterButton(_ value: FocusFilterChoice) -> some View {
-        Button { select(value) } label: {
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.control, style: .continuous)
+        return Button { select(value) } label: {
             Text(value.title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(choice == value ? TraceTheme.accent : TraceTheme.muted)
                 .padding(.horizontal, 10).frame(height: 32)
-                .background(choice == value ? TraceTheme.wash : TraceTheme.paper, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(choice == value ? .clear : TraceTheme.line))
+                .background(choice == value ? TraceTheme.wash : TraceTheme.paper, in: shape)
+                .overlay(shape.strokeBorder(choice == value ? .clear : TraceTheme.line))
                 .contentShape(Rectangle())
         }
         .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
@@ -436,7 +437,7 @@ private struct FocusEntryRow: View {
             Text(date(due))
                 .foregroundStyle(tint)
                 .padding(.horizontal, 7).padding(.vertical, 4)
-                .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
                 .accessibilityLabel("Срок: " + date(due))
         }
         if let followUp = focusDate(entry.followUpAt) {

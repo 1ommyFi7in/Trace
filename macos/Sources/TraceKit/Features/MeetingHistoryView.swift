@@ -170,7 +170,7 @@ struct MeetingHistoryView: View {
                 Text(label)
                     .font(.caption.weight(.medium)).foregroundStyle(color)
                     .padding(.vertical, 4).padding(.horizontal, TraceSpacing.inline)
-                    .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
+                    .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
                 Image(systemName: "chevron.right").foregroundStyle(TraceTheme.muted).accessibilityHidden(true)
             }
             .padding(.vertical, TraceSpacing.related)
