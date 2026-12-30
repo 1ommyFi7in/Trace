@@ -1,7 +1,19 @@
 import XCTest
+import ScreenCaptureKit
 @testable import TraceKit
 
 final class TraceDesignTests: XCTestCase {
+    #if DEBUG
+    func testCaptureRetryIsBoundedAndNeverRetriesDeniedAccess() {
+        let transient = NSError(domain: SCStreamErrorDomain, code: -3811)
+        let denied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
+        XCTAssertTrue(SmokeWindowCapture.shouldRetry(transient, attempt: 0))
+        XCTAssertFalse(SmokeWindowCapture.shouldRetry(transient, attempt: SmokeWindowCapture.attempts - 1))
+        XCTAssertFalse(SmokeWindowCapture.shouldRetry(denied, attempt: 0))
+        XCTAssertFalse(SmokeWindowCapture.shouldRetry(NSError(domain: NSCocoaErrorDomain, code: -3811), attempt: 0))
+    }
+    #endif
+
     @MainActor
     func testDataCommandsRespectProfileAndBlockCompetingNavigation() async {
         for development in [true, false] {

@@ -5,6 +5,7 @@ struct DirectoryView: View {
     var openEntry: (EntryDestination) -> Void
     var openPerson: (UUID) -> Void
     var startPersonMeeting: ((TracePerson) -> Void)? = nil
+    var preparePersonMeeting: ((TracePerson) -> Void)? = nil
     var startProjectMeeting: ((TraceProject) -> Void)? = nil
     var startPreparedMeeting: ((TraceProject, String) -> Void)? = nil
     var detailReveal = 0
@@ -312,10 +313,20 @@ struct DirectoryView: View {
                     }
                     HStack(spacing: TraceSpacing.inline) {
                         if case .person(let person) = item, let startPersonMeeting, person.archivedAt == nil {
-                            Button("Встреча 1:1…", systemImage: "person.2") { startPersonMeeting(person) }
-                                .traceAction(primary: true)
-                                .help("Общая встреча 1:1")
-                                .smokeRenderedLabel("directory-person-meeting")
+                            TraceChoiceRow {
+                                Button("Встреча 1:1…", systemImage: "person.2") { startPersonMeeting(person) }
+                                    .traceAction(primary: true)
+                                    .help("Общая встреча 1:1")
+                                    .smokeRenderedLabel("directory-person-meeting")
+                                if let preparePersonMeeting {
+                                    Button("Подготовить 1:1", systemImage: "list.bullet.clipboard") {
+                                        preparePersonMeeting(person)
+                                    }
+                                    .traceAction()
+                                    .help("Собрать повестку из общих записей")
+                                    .smokeRenderedLabel("directory-person-prepare")
+                                }
+                            }
                         }
                         if case .project(let project) = item, let startProjectMeeting,
                            project.archivedAt == nil, project.state == ProjectState.active.rawValue {

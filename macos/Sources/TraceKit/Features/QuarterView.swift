@@ -4,10 +4,11 @@ import UniformTypeIdentifiers
 
 struct QuarterView: View {
     @Bindable var model: QuarterModel
+    var workspace: WorkspaceModel? = nil
     @State private var showPreview = false
     @State private var confirmPrivate = false
     @State private var showingMarkdown = false
-    @State private var choosingWeek = false
+    @State private var reports: ManagerReportSession?
 
     var body: some View {
         GeometryReader { geometry in
@@ -18,10 +19,12 @@ struct QuarterView: View {
                     TracePageHeader(title: model.isPrivate ? "Личные итоги" : "Итоги и отчёты",
                                     subtitle: "Выберите записи по дате создания и сохраните итог в Markdown.",
                                     eyebrow: model.isPrivate ? "Личное" : "Контекст") {
+                        reportsButton
                         if wide { previewButton(wide: true) }
                     }
                 }
-                period
+                QuarterPeriodFields(model: model, period: $model.period)
+                    .help("Записи отбираются по дате создания в указанном часовом поясе.")
                 if let error = model.error ?? model.directoryError {
                     HStack {
                         TraceNotice(message: error)
@@ -48,6 +51,7 @@ struct QuarterView: View {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                     }
+                    if compact { reportsButton }
                     if !wide || compact { previewButton(wide: wide) }
                 }
             }
@@ -56,95 +60,26 @@ struct QuarterView: View {
         .traceSectionBackground()
         .task { await model.refresh() }
         .onChange(of: model.period) { _, _ in Task { await model.load() } }
+        .sheet(item: $reports) { session in
+            if !model.isPrivate, let workspace {
+                ManagerReportView(workspace: workspace, session: session)
+            }
+        }
+        .onChange(of: workspace?.lastKnownScope) { _, known in
+            if let known, let reports, reports.scope != known { self.reports = nil }
+        }
         .sheet(isPresented: $showPreview) {
             previewSheet
         }
     }
 
-    private var period: some View {
-        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
-            TraceChoiceRow {
-                HStack(spacing: TraceSpacing.inline) {
-                    ForEach(QuarterPeriod.Unit.allCases) { unit in
-                        Button(unit.rawValue) { model.period.unit = unit }
-                            .traceAction(primary: model.period.unit == unit)
-                            .accessibilityAddTraits(model.period.unit == unit ? .isSelected : [])
-                            .smokeRenderedLabel("quarter-period:" + unit.rawValue)
-                    }
-                }
-                periodControls
+    @ViewBuilder private var reportsButton: some View {
+        if !model.isPrivate, let workspace, let scope = workspace.sharedSearchScope {
+            Button("Отчёты руководителя", systemImage: "doc.text.magnifyingglass") {
+                reports = ManagerReportSession(scope: scope, period: model.period)
             }
-            HStack(spacing: TraceSpacing.inline) {
-                Picker("Проект", selection: $model.period.projectId) {
-                    Text("Все проекты").tag(UUID?.none)
-                    ForEach(model.projects) { project in
-                        Text(project.pickerLabel(in: model.projects)).tag(Optional(project.id))
-                    }
-                    if let id = model.period.projectId, !model.projects.contains(where: { $0.id == id }) {
-                        Text("Выбранный проект").tag(Optional(id))
-                    }
-                }
-                .smokeRenderedLabel("quarter-project")
-                Picker("Человек", selection: $model.period.personId) {
-                    Text("Все сотрудники").tag(UUID?.none)
-                    ForEach(model.people) { person in
-                        Text(person.pickerLabel(in: model.people)).tag(Optional(person.id))
-                    }
-                    if let id = model.period.personId, !model.people.contains(where: { $0.id == id }) {
-                        Text("Выбранный человек").tag(Optional(id))
-                    }
-                }
-                .smokeRenderedLabel("quarter-person")
-            }
-            .labelsHidden()
-            .frame(maxWidth: 480)
-        }
-        .help("Записи отбираются по дате создания в указанном часовом поясе.")
-    }
-
-    private var periodControls: some View {
-        HStack(spacing: TraceSpacing.inline) {
-            if model.period.unit == .week {
-                Button(model.period.weekLabel) { choosingWeek = true }
-                    .traceAction()
-                    .accessibilityLabel("Неделя " + model.period.weekLabel)
-                    .smokeRenderedLabel("quarter-week")
-                    .popover(isPresented: $choosingWeek) {
-                        DatePicker("Выберите день недели", selection: $model.period.week, displayedComponents: .date)
-                            .datePickerStyle(.graphical)
-                            .environment(\.calendar, model.period.calendar)
-                            .environment(\.timeZone, model.period.calendar.timeZone)
-                            .padding(TraceSpacing.panel)
-                            .onChange(of: model.period.week) { choosingWeek = false }
-                    }
-            } else {
-                if model.period.unit == .quarter {
-                    Picker("Квартал", selection: $model.period.quarter) {
-                        ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
-                    }
-                    .frame(maxWidth: 120)
-                    .smokeRenderedLabel("quarter-number")
-                } else {
-                    Picker("Месяц", selection: $model.period.month) {
-                        ForEach(1...12, id: \.self) { month in
-                            Text(model.period.calendar.monthSymbols[month - 1].capitalized).tag(month)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 130)
-                    .smokeRenderedLabel("quarter-month")
-                }
-                Stepper("Год: \(model.period.year.formatted(.number.grouping(.never)))",
-                        value: $model.period.year, in: 1...9999)
-                    .smokeRenderedLabel("quarter-year")
-            }
-            Picker("Часовой пояс", selection: $model.period.timeZone) {
-                Text("UTC").tag("UTC")
-                ForEach(TimeZone.knownTimeZoneIdentifiers.filter { $0 != "UTC" }, id: \.self) { Text($0).tag($0) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 155)
-            .smokeRenderedLabel("quarter-zone")
+            .traceAction()
+            .smokeRenderedLabel("manager-reports")
         }
     }
 
@@ -308,6 +243,101 @@ struct QuarterView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+struct QuarterPeriodFields: View {
+    let model: QuarterModel
+    @Binding var period: QuarterPeriod
+    var prefix = "quarter"
+    var requiredProject = false
+    var requiredPerson = false
+    @State private var choosingWeek = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            TraceChoiceRow {
+                HStack(spacing: TraceSpacing.inline) {
+                    ForEach(QuarterPeriod.Unit.allCases) { unit in
+                        Button(unit.rawValue) { period.unit = unit }
+                            .traceAction(primary: period.unit == unit)
+                            .accessibilityAddTraits(period.unit == unit ? .isSelected : [])
+                            .smokeRenderedLabel(prefix + "-period:" + unit.rawValue)
+                    }
+                }
+                periodControls
+            }
+            HStack(spacing: TraceSpacing.inline) {
+                Picker("Проект", selection: $period.projectId) {
+                    Text(requiredProject ? "Выберите проект" : "Все проекты").tag(UUID?.none)
+                    ForEach(model.projects) { project in
+                        Text(project.pickerLabel(in: model.projects)).tag(Optional(project.id))
+                    }
+                    if let id = period.projectId, !model.projects.contains(where: { $0.id == id }) {
+                        Text("Выбранный проект").tag(Optional(id))
+                    }
+                }
+                .smokeRenderedLabel(prefix + "-project")
+                Picker("Человек", selection: $period.personId) {
+                    Text(requiredPerson ? "Выберите человека" : "Все сотрудники").tag(UUID?.none)
+                    ForEach(model.people) { person in
+                        Text(person.pickerLabel(in: model.people)).tag(Optional(person.id))
+                    }
+                    if let id = period.personId, !model.people.contains(where: { $0.id == id }) {
+                        Text("Выбранный человек").tag(Optional(id))
+                    }
+                }
+                .smokeRenderedLabel(prefix + "-person")
+            }
+            .labelsHidden()
+            .frame(maxWidth: 480)
+        }
+    }
+
+    private var periodControls: some View {
+        HStack(spacing: TraceSpacing.inline) {
+            if period.unit == .week {
+                Button(period.weekLabel) { choosingWeek = true }
+                    .traceAction()
+                    .accessibilityLabel("Неделя " + period.weekLabel)
+                    .smokeRenderedLabel(prefix + "-week")
+                    .popover(isPresented: $choosingWeek) {
+                        DatePicker("Выберите день недели", selection: $period.week, displayedComponents: .date)
+                            .datePickerStyle(.graphical)
+                            .environment(\.calendar, period.calendar)
+                            .environment(\.timeZone, period.calendar.timeZone)
+                            .padding(TraceSpacing.panel)
+                            .onChange(of: period.week) { choosingWeek = false }
+                    }
+            } else {
+                if period.unit == .quarter {
+                    Picker("Квартал", selection: $period.quarter) {
+                        ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
+                    }
+                    .frame(maxWidth: 120)
+                    .smokeRenderedLabel(prefix + "-number")
+                } else {
+                    Picker("Месяц", selection: $period.month) {
+                        ForEach(1...12, id: \.self) { month in
+                            Text(period.calendar.monthSymbols[month - 1].capitalized).tag(month)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 130)
+                    .smokeRenderedLabel(prefix + "-month")
+                }
+                Stepper("Год: \(period.year.formatted(.number.grouping(.never)))",
+                        value: $period.year, in: 1...9999)
+                    .smokeRenderedLabel(prefix + "-year")
+            }
+            Picker("Часовой пояс", selection: $period.timeZone) {
+                Text("UTC").tag("UTC")
+                ForEach(TimeZone.knownTimeZoneIdentifiers.filter { $0 != "UTC" }, id: \.self) { Text($0).tag($0) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 155)
+            .smokeRenderedLabel(prefix + "-zone")
         }
     }
 }

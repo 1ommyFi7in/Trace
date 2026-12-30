@@ -30,6 +30,7 @@ tasks:
       - python3 scripts/check.py
       - python3 tests/test_archive.py
       - python3 tests/test_meeting_import.py
+      - python3 tests/test_meeting_analysis.py
       - python3 tests/test_obsidian_import.py
       - python3 tests/test_obsidian_vault.py
       - python3 tests/test_runner.py

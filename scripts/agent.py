@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 QUEUE=sorted(Path('tasks').glob('[0-9][0-9]-*.md'))
 STATE=Path('.agent')
-LAST_TASK=26
+LAST_TASK=32
 def demand(ok,msg):
     if not ok: raise SystemExit(msg)
 def num(task): return task.name[:2]
@@ -153,7 +153,7 @@ def verify(t=None, *, release=False):
             print(f'OK {num(t)} — сценарий пройден. Билет OPEN до готовности {handoff(t)}')
         return
     demand(specs == release_specs(), 'Во время прогона изменились билеты')
-    # A fresh checkout needs one pass over the suite, not 26 cumulative runs.
+    # A fresh checkout needs one pass over the suite, without cumulative runs.
     for task in QUEUE:
         record(evidence(task), task, 'PASS', cmds, specs[num(task)])
         local_evidence(task).unlink(missing_ok=True)

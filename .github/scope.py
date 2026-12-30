@@ -8,6 +8,7 @@ from pathlib import Path
 SUITES = {
     'archive': ('scripts/db.py', 'scripts/automatic_backup.py', 'scripts/storage_migrations.py',
                 'backend/internal/backup/', 'backend/migrations/', 'scripts/trace_backup.py'),
+    'meeting_analysis': ('scripts/meeting_import.py', 'scripts/app_import.py'),
     'meeting_import': ('scripts/meeting_import.py', 'scripts/app_import.py'),
     'obsidian_import': ('scripts/obsidian_import.py', 'scripts/app_import.py', 'scripts/import.sql'),
     'obsidian_vault': ('scripts/obsidian_', 'scripts/app_import.py', 'scripts/import.sql'),

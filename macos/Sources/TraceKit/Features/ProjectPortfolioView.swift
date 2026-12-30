@@ -14,6 +14,7 @@ struct ProjectPortfolioView: View {
     @State private var attempt = 0
     @State private var query = ""
     @State private var risksOnly = false
+    @State private var showingHealth = false
     @FocusState private var searchFocused: Bool
 
     private var isCurrent: Bool { session.isCurrent(workspace.sharedSearchScope) }
@@ -24,12 +25,24 @@ struct ProjectPortfolioView: View {
                 ProjectPortfolioRequestView(draft: editor.binding, isCurrent: { editor.isOpen && isCurrent }) {
                     session.closeRequest(editor)
                 }
+            } else if showingHealth && !session.expired {
+                ProjectHealthView(workspace: workspace, session: session) {
+                    showingHealth = false
+                }
             } else if !session.expired {
                 HStack {
                     Text("Портфель проектов")
                         .font(.system(size: 26, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
+                    if session.portfolio != nil, isCurrent {
+                        Button("Здоровье проектов", systemImage: "waveform.path.ecg") {
+                            searchFocused = false
+                            showingHealth = true
+                        }
+                        .traceAction()
+                        .smokeRenderedLabel("portfolio-health")
+                    }
                     Button("Закрыть") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .smokeRenderedLabel("portfolio-close")

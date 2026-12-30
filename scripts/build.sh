@@ -72,6 +72,7 @@ cat > "$contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Чтобы показать события выбранного календаря и по вашему подтверждению переносить встречи между Trace и Календарём Apple.</string>
 <key>UTExportedTypeDeclarations</key>
 <array><dict>
   <key>UTTypeIdentifier</key><string>local.trace.backup</string>

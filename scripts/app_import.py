@@ -108,11 +108,14 @@ def check_request(data):
         check(re.fullmatch('[a-f0-9]{64}', data['fingerprint']))
     if kind == 'summary':
         check(data.keys() <= common | {'project', 'source', 'private', 'createMissing',
-                                      'timeZone', 'aliases', 'owners'})
-        check(meeting.UUID.fullmatch(data['project']))
-        for key in ('aliases', 'owners'):
+                                      'timeZone', 'aliases', 'owners', 'choices'})
+        check(data['project'] == '' or meeting.UUID.fullmatch(data['project']))
+        for key in ('aliases', 'owners', 'choices'):
             check(isinstance(data.get(key, {}), dict)
                   and all(isinstance(value, str) for value in data.get(key, {}).values()))
+        for line, choice in data.get('choices', {}).items():
+            check(re.fullmatch('[1-9][0-9]{0,4}', line) and (choice in {'skip', 'create'}
+                  or choice.startswith('update:') and meeting.UUID.fullmatch(choice[7:])))
         flags = ('private', 'createMissing')
     else:
         check(data.keys() <= common | {'vault', 'tasks', 'attachments', 'catalogs'})
@@ -132,21 +135,29 @@ def summary(client, data, health):
     for key, flag in [('aliases', '--alias'), ('owners', '--owner')]:
         argv.extend(f'{flag}={name}={value}' for name, value in data.get(key, {}).items())
     args = meeting.parser((health['profile'],)).parse_args(argv)
-    aliases, zone, overrides = meeting.options(args)
+    aliases, zone, overrides = meeting.options(args, allow_auto=True)
     source = meeting.read_source('-', stream=io.BytesIO(data['source'].encode()))
-    project = meeting.select_project(client.pages('projects.list'), args.project)
+    rows = list(meeting.sections(source, assisted=True))
+    projects = client.pages('projects.list')
+    if args.project:
+        project, project_issue = meeting.select_project(projects, args.project), None
+    else:
+        project, project_issue = meeting.detect_project(projects, rows)
     people = list(client.pages('people.list', includeArchived=True))
     plan = meeting.build_plan(source, args.source_id, args.profile, health, project, people,
-                              aliases, private, args.create_missing, zone, owner_overrides=overrides)
+                              aliases, private, args.create_missing, zone, owner_overrides=overrides,
+                              assisted_rows=rows)
+    meeting.compare_summary(client, plan, data.get('choices', {}), project_issue)
     meeting.check_preview(client, plan)
     if 'fingerprint' in data:
-        check(data['fingerprint'] == plan['fingerprint'],
+        check(plan['status'] == 'preview' and data['fingerprint'] == plan['fingerprint'],
               'План изменился или требует уточнений. Повторите предпросмотр.')
         meeting.apply_plan(client, plan)
         plan['status'] = 'applied'
     names = {person['id']: person['name'] for person in plan['people']}
     pending = {person['id'] for person in plan['pendingPeople']}
-    lines = [f"Проект «{project['title']}» · " + ('Личная встреча' if private else 'Общая встреча')]
+    lines = [(f"Проект «{project['title']}» · " if project else '') +
+             ('Личная встреча' if private else 'Общая встреча')]
     for person in plan['attendees']:
         candidates = [names.get(key, person['name']) for key in person['candidates']]
         label = ', '.join(candidates) or person['name']
@@ -155,7 +166,9 @@ def summary(client, data, health):
         lines.append(f"Участник · {label}")
     for action in plan['actions']:
         owner = names.get(action.get('ownerId'), 'Я' if action['status'] == 'self' else 'Уточните исполнителя')
-        lines.append(f"Строка {action['line']} · {action['body']} → {owner} {action.get('dueAt', '')}".strip())
+        choice = action.get('choice', '')
+        label = 'Пропустить · ' if choice == 'skip' else 'Обновить срок · ' if choice.startswith('update:') else ''
+        lines.append(f"Строка {action['line']} · {label}{action['body']} → {owner} {action.get('dueAt', '')}".strip())
     lines.extend((f"Строка {issue['line']} · " if issue['line'] else '') + issue['message']
                  for issue in plan['issues'])
     return dict(status=plan['status'], fingerprint=plan['fingerprint'], lines=lines, plan=plan)

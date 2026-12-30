@@ -248,6 +248,9 @@ func createEntryTx(ctx context.Context, tx pgx.Tx, id string, fields EntryFields
 	if err := rememberCreation(ctx, tx, id, fingerprint); err != nil {
 		return EntryVersion{}, err
 	}
+	if err := recordCommitment(ctx, tx, nil, item, ""); err != nil {
+		return EntryVersion{}, err
+	}
 	return result, nil
 }
 
@@ -275,13 +278,22 @@ func entryFingerprint(fields EntryFields) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func UpdateEntry(ctx context.Context, pool *pgxpool.Pool, id string, expected int64, private, changeParent bool, done *bool,
-	edit func(EntryFields) (EntryFields, error)) (Entry, error) {
+func UpdateEntry(ctx context.Context, pool *pgxpool.Pool, id string, expected int64, private, changeParent bool, done *bool, result string,
+	edit func(Entry) (EntryFields, error)) (Entry, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Entry{}, err
 	}
 	defer tx.Rollback(ctx)
+	updated, err := updateEntryTx(ctx, tx, id, expected, private, changeParent, done, result, edit)
+	if err != nil {
+		return Entry{}, err
+	}
+	return updated, tx.Commit(ctx)
+}
+
+func updateEntryTx(ctx context.Context, tx pgx.Tx, id string, expected int64, private, changeParent bool, done *bool, result string,
+	edit func(Entry) (EntryFields, error)) (Entry, error) {
 	if changeParent {
 		if err := lockParents(ctx, tx); err != nil {
 			return Entry{}, err
@@ -297,12 +309,15 @@ func UpdateEntry(ctx context.Context, pool *pgxpool.Pool, id string, expected in
 	if current.Revision != expected {
 		return Entry{}, ErrEntryConflict
 	}
+	if result != "" && (!current.sharedCommitment() || current.DoneAt != nil || done == nil || !*done) {
+		return Entry{}, ErrEntryInvalid
+	}
 	if done != nil && (current.DoneAt != nil) == *done {
 		return current, nil
 	}
 	fields := current.EntryFields
 	if edit != nil {
-		fields, err = edit(fields)
+		fields, err = edit(current)
 		if err != nil {
 			return Entry{}, err
 		}
@@ -348,7 +363,10 @@ func UpdateEntry(ctx context.Context, pool *pgxpool.Pool, id string, expected in
 	if err := CheckEntrySize(updated); err != nil {
 		return Entry{}, err
 	}
-	return updated, tx.Commit(ctx)
+	if err := recordCommitment(ctx, tx, &current, updated, result); err != nil {
+		return Entry{}, err
+	}
+	return updated, nil
 }
 
 func updateGoalResult(ctx context.Context, tx pgx.Tx, id string, value *string) error {

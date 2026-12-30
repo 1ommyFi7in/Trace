@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,16 @@ def cli(cluster, *args):
     main(list(args), cluster_factory=lambda profile: cluster)
 
 
+def start_with_port_collision(cluster):
+    # Keep a real listener between port selection and Docker publishing the port.
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', cluster.port))
+        listener.listen()
+        occupied = cluster.port
+        cli(cluster, 'up')
+        require(cluster.port not in (occupied, 55432, 55433), 'Не заменён занятый тестовый порт')
+
+
 def run():
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
@@ -100,7 +111,10 @@ def run():
         volumes = []
         for cluster in (a, b):
             stack.callback(dispose_and_check, cluster)
-            cli(cluster, 'up')
+            if cluster is b:
+                start_with_port_collision(cluster)
+            else:
+                cli(cluster, 'up')
             check_tcp_auth(cluster)
             volumes.append(inspect_storage(cluster))
         require(volumes[0] != volumes[1], 'Кластеры используют один том')

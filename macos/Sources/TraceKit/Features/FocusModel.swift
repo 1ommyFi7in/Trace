@@ -21,7 +21,7 @@ enum FocusCompletedKind: String, CaseIterable, Identifiable {
 
 @MainActor @Observable
 final class FocusModel {
-    private let client: CoreClient
+    let client: CoreClient
     let parser: EntryParser
     private let preferences: UserDefaults?
     private var generation = 0

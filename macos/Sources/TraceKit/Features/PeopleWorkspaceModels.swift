@@ -21,6 +21,7 @@ final class MeetingModel {
     private(set) var busy = false
     private(set) var error: String?
     private(set) var formError: String?
+    var preparation: OneOnOnePreparation?
 
     init(client: CoreClient, isPrivate: Bool) {
         self.client = client
@@ -39,6 +40,7 @@ final class MeetingModel {
         cursor = nil
         peopleCursor = nil
         person = nil
+        preparation = nil
         busy = false
         error = nil
         prepareForm()
@@ -188,6 +190,7 @@ final class MeetingModel {
                 throw CoreClientError.protocolViolation
             }
             if let invitedPerson {
+                preparation = nil
                 if !people.contains(where: { $0.id == invitedPerson.id }) {
                     people.append(invitedPerson)
                 }

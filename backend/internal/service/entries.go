@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"local/trace/internal/rpc"
 	"local/trace/internal/store"
@@ -80,6 +81,10 @@ func (s *Service) entryRequest(ctx context.Context, request rpc.Request) (any, e
 			return nil, err
 		}
 		return makeEntryPage(items, limit)
+	case "entries.commitmentStats":
+		return s.commitmentStats(ctx, params)
+	case "entries.history":
+		return s.entryHistory(ctx, params)
 	case "entries.get":
 		id, ok := entryID(params["id"])
 		private, valid := readPrivate(params)
@@ -106,8 +111,9 @@ func (s *Service) changeEntry(ctx context.Context, method string, params fields)
 	if !valid || !scoped || json.Unmarshal(params["expectedRevision"], &revision) != nil || revision < 1 {
 		return nil, store.ErrEntryInvalid
 	}
-	var edit func(store.EntryFields) (store.EntryFields, error)
+	var edit func(store.Entry) (store.EntryFields, error)
 	var done *bool
+	var result string
 	var changeParent bool
 	if method == "entries.update" {
 		patch, ok := rpc.Object(params["patch"])
@@ -115,18 +121,26 @@ func (s *Service) changeEntry(ctx context.Context, method string, params fields)
 			return nil, store.ErrEntryInvalid
 		}
 		_, changeParent = patch["parentId"]
-		edit = func(old store.EntryFields) (store.EntryFields, error) { return applyPatch(old, patch) }
+		edit = func(old store.Entry) (store.EntryFields, error) { return applyPatch(old.EntryFields, patch) }
 	} else {
+		complete := method == "entries.complete"
+		if raw, present := params["result"]; present && complete && !private {
+			value, ok := stringField(raw)
+			result = canonicalEntrySource(value)
+			if !ok || result == "" || utf8.RuneCountInString(result) > 2000 || strings.ContainsRune(result, 0) {
+				return nil, store.ErrEntryInvalid
+			}
+			delete(params, "result")
+		}
 		if len(params) != 2 {
 			return nil, store.ErrEntryInvalid
 		}
-		complete := method == "entries.complete"
 		done = &complete
 	}
 	if _, err := s.inspect(ctx); err != nil {
 		return nil, err
 	}
-	item, err := store.UpdateEntry(ctx, s.pool, id, revision, private, changeParent, done, edit)
+	item, err := store.UpdateEntry(ctx, s.pool, id, revision, private, changeParent, done, result, edit)
 	if err != nil {
 		return nil, err
 	}
@@ -420,22 +434,30 @@ func boundedEntry(item store.Entry) (store.Entry, error) {
 	return item, store.CheckEntrySize(item)
 }
 
-func makeEntryPage(items []store.Entry, limit int) (entryPage, error) {
+func boundedPageCount[T any](items []T, limit int) (int, error) {
 	size := 0
 	count := 0
 	for count < len(items) && count < limit {
 		data, err := json.Marshal(items[count])
 		if err != nil {
-			return entryPage{}, err
+			return 0, err
 		}
 		size += len(data) + 1
 		if size > store.MaxEntryResultBytes {
 			if count == 0 {
-				return entryPage{}, store.ErrEntryOutput
+				return 0, store.ErrEntryOutput
 			}
 			break
 		}
 		count++
+	}
+	return count, nil
+}
+
+func makeEntryPage(items []store.Entry, limit int) (entryPage, error) {
+	count, err := boundedPageCount(items, limit)
+	if err != nil {
+		return entryPage{}, err
 	}
 	page := entryPage{Items: items[:count]}
 	if count < len(items) {

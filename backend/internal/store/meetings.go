@@ -18,9 +18,22 @@ type MeetingEntry struct {
 	Fields EntryFields `json:"fields"`
 }
 
+type MeetingUpdate struct {
+	ID               string    `json:"id"`
+	ExpectedRevision int64     `json:"expectedRevision"`
+	DueAt            time.Time `json:"dueAt"`
+}
+
+type MeetingReview struct {
+	Decisions []MeetingEntry  `json:"decisions,omitempty"`
+	Updates   []MeetingUpdate `json:"updates,omitempty"`
+}
+
 type MeetingResult struct {
-	MeetingID string   `json:"meetingId"`
-	ActionIDs []string `json:"actionIds"`
+	DecisionIDs []string `json:"decisionIds,omitempty"`
+	UpdatedIDs  []string `json:"updatedIds,omitempty"`
+	MeetingID   string   `json:"meetingId"`
+	ActionIDs   []string `json:"actionIds"`
 }
 
 // Only report whether the batch may proceed. Never load the stored entry bodies.
@@ -34,15 +47,23 @@ func MeetingImportConflict(ctx context.Context, pool *pgxpool.Pool, ids []string
 	return conflict, err
 }
 
-func CreateMeeting(ctx context.Context, pool *pgxpool.Pool, meeting MeetingEntry, actions []MeetingEntry) (MeetingResult, error) {
+func CreateMeeting(ctx context.Context, pool *pgxpool.Pool, meeting MeetingEntry, actions []MeetingEntry, review MeetingReview) (MeetingResult, error) {
 	result := MeetingResult{MeetingID: meeting.ID, ActionIDs: make([]string, 0, len(actions))}
 	for _, action := range actions {
 		result.ActionIDs = append(result.ActionIDs, action.ID)
 	}
+	for _, decision := range review.Decisions {
+		result.DecisionIDs = append(result.DecisionIDs, decision.ID)
+	}
+	for _, change := range review.Updates {
+		result.UpdatedIDs = append(result.UpdatedIDs, change.ID)
+	}
+	// Empty optional slices must preserve the digest of existing clients.
 	data, err := json.Marshal(struct {
 		Meeting MeetingEntry   `json:"meeting"`
 		Actions []MeetingEntry `json:"actions"`
-	}{meeting, actions})
+		MeetingReview
+	}{meeting, actions, review})
 	if err != nil {
 		return MeetingResult{}, err
 	}
@@ -55,7 +76,7 @@ func CreateMeeting(ctx context.Context, pool *pgxpool.Pool, meeting MeetingEntry
 		return MeetingResult{}, err
 	}
 	defer tx.Rollback(ctx)
-	if len(actions) != 0 {
+	if len(actions)+len(review.Decisions)+len(review.Updates) != 0 {
 		if err := lockParents(ctx, tx); err != nil {
 			return MeetingResult{}, err
 		}
@@ -81,6 +102,26 @@ func CreateMeeting(ctx context.Context, pool *pgxpool.Pool, meeting MeetingEntry
 	}
 	for _, entry := range actions {
 		if _, err := createEntryTx(ctx, tx, entry.ID, entry.Fields, false); err != nil {
+			return MeetingResult{}, err
+		}
+	}
+	for _, decision := range review.Decisions {
+		if _, err := createEntryTx(ctx, tx, decision.ID, decision.Fields, false); err != nil {
+			return MeetingResult{}, err
+		}
+	}
+	for _, change := range review.Updates {
+		_, err := updateEntryTx(ctx, tx, change.ID, change.ExpectedRevision, meeting.Fields.Private, false, nil, "",
+			func(old Entry) (EntryFields, error) {
+				if old.DoneAt != nil || (old.Kind != "action" && old.Kind != "waiting") ||
+					!sameID(old.ProjectID, meeting.Fields.ProjectID) || sameInstant(old.DueAt, &change.DueAt) {
+					return EntryFields{}, ErrEntryInvalid
+				}
+				fields := old.EntryFields
+				fields.DueAt = &change.DueAt
+				return fields, nil
+			})
+		if err != nil {
 			return MeetingResult{}, err
 		}
 	}

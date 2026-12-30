@@ -25,6 +25,7 @@ type Service struct {
 	cursorWorkspace string
 	focusCursors    cursorCache[focusScope, store.FocusQuery]
 	searchCursors   cursorCache[[sha256.Size]byte, store.SearchKey]
+	historyCursors  cursorCache[string, int64]
 	registry        []migrations.Migration
 	registryErr     error
 	developerState
@@ -99,7 +100,7 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 	case "entries.parse":
 		result, err := s.parseEntry(ctx, request.Params)
 		return result, recordsProblem(err), false
-	case "entries.create", "entries.list", "entries.get", "entries.update", "entries.complete", "entries.reopen":
+	case "entries.create", "entries.list", "entries.get", "entries.update", "entries.complete", "entries.reopen", "entries.history", "entries.commitmentStats":
 		return s.entries(ctx, request)
 	case "backup.export", "backup.inspect", "backup.restore", "backup.rollback", "backup.auto":
 		return s.transfer(ctx, request)

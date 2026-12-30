@@ -40,6 +40,7 @@ struct MeetingCalendarView: View {
     @State private var retry = 0
     @State private var export: Export?
     @State private var exportNotice: String?
+    @State private var appleCalendar: AppleCalendarModel?
     @State private var availability: Availability?
     @State private var chosenSlot: (day: Availability, date: Date, minutes: Int)?
     @FocusState private var focusedDay: Date?
@@ -122,6 +123,14 @@ struct MeetingCalendarView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: TraceSpacing.panel) {
                     TracePageHeader(title: "Календарь", subtitle: subtitle, eyebrow: "Рабочий день") {
+                        Button("Apple Calendar", systemImage: "arrow.left.arrow.right") {
+                            guard let scope = model.sharedSearchScope else { return }
+                            appleCalendar = AppleCalendarModel(workspace: model, scope: scope, month: month)
+                        }
+                        .traceAction()
+                        .disabled(source.scope == nil || model.importBusy || model.transfer.busy)
+                        .help("Перенести встречи за выбранный месяц")
+                        .smokeRenderedLabel("apple-calendar")
                         Button("Встреча", systemImage: "plus") { create(selected) }
                             .traceAction(primary: true)
                             .disabled(source.scope == nil)
@@ -170,6 +179,17 @@ struct MeetingCalendarView: View {
             }
             .task(id: next) {
                 if let next, next.source.scope != nil { await load(next) }
+            }
+            .onChange(of: model.lastKnownScope) { old, current in
+                if let old, let current, old != current { appleCalendar = nil }
+            }
+            .onChange(of: month) { _, current in
+                if let appleCalendar, appleCalendar.month != current { self.appleCalendar = nil }
+            }
+            .sheet(item: $appleCalendar) { session in
+                AppleCalendarView(model: session)
+                    .frame(width: min(660, max(440, proxy.size.width - 24)),
+                           height: min(530, max(340, proxy.size.height - 24)), alignment: .topLeading)
             }
             .sheet(item: $availability, onDismiss: openSlot) { day in
                 MeetingCalendarAvailabilityView(client: model.client, day: day.day, calendar: day.calendar,

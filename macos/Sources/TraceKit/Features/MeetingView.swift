@@ -2,6 +2,7 @@ import SwiftUI
 
 enum MeetingDestination: Equatable {
     case person(TracePerson)
+    case prepare(TracePerson)
     case project(TraceProject)
     case prepared(TraceProject, String)
     case date(Date)
@@ -29,6 +30,39 @@ struct MeetingView: View {
     }
 
     var body: some View {
+        Group {
+            if !model.isPrivate, let workspace, let preparation = model.preparation,
+               preparation.scope == scope {
+                OneOnOnePreparationView(workspace: workspace, preparation: preparation,
+                                        openEntry: openEntry, back: closePreparation) { person, markdown in
+                    guard model.preparation == preparation, preparation.scope == scope,
+                          person.id == preparation.person.id, person.archivedAt == nil else { return }
+                    openForm(projectMeeting: false, person: person, body: markdown, slotScope: preparation.scope,
+                             type: .oneOnOne)
+                }
+                .id(preparation.person.id)
+            } else if case .prepare? = destination?.wrappedValue {
+                ProgressView("Готовим повестку…")
+            } else {
+                meetings
+            }
+        }
+        .traceSectionBackground()
+        .task {
+            if form == nil && model.preparation == nil && destination?.wrappedValue == nil { await reload() }
+        }
+        .onChange(of: destination?.wrappedValue, initial: true) { _, _ in openDestination() }
+        .sheet(item: $form, onDismiss: openDestination) { form in
+            if scope == nil || form.slotScope == nil || form.slotScope == scope {
+                MeetingEditor(model: model, form: form, workspace: workspace)
+            }
+        }
+        .onChange(of: scope) { _, newScope in
+            if let newScope, let origin = form?.slotScope, origin != newScope { form = nil }
+        }
+    }
+
+    private var meetings: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: TraceSpacing.section) {
                 if !model.isPrivate {
@@ -51,23 +85,25 @@ struct MeetingView: View {
             .padding(TraceSpacing.section)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .traceSectionBackground()
-        .task { if form == nil && destination?.wrappedValue == nil { await reload() } }
-        .onChange(of: destination?.wrappedValue, initial: true) { _, _ in openDestination() }
-        .sheet(item: $form, onDismiss: openDestination) { form in
-            if scope == nil || form.slotScope == nil || form.slotScope == scope {
-                MeetingEditor(model: model, form: form, workspace: workspace)
-            }
-        }
-        .onChange(of: scope) { _, newScope in
-            if let newScope, let origin = form?.slotScope, origin != newScope { form = nil }
-        }
+    }
+
+    private func prepare(_ person: TracePerson) {
+        guard !model.isPrivate, model.active, person.archivedAt == nil, let scope else { return }
+        model.preparation = OneOnOnePreparation(person: person, scope: scope)
+    }
+
+    private func closePreparation() {
+        model.preparation = nil
+        Task { await reload() }
     }
 
     private func openDestination() {
         guard form == nil, !model.isPrivate, let target = destination?.wrappedValue else { return }
         destination?.wrappedValue = nil
+        model.preparation = nil
         switch target {
+        case .prepare(let person):
+            prepare(person)
         case .person(let person):
             guard person.archivedAt == nil else { return }
             openForm(projectMeeting: false, person: person)
@@ -133,6 +169,11 @@ struct MeetingView: View {
                 }
                 .traceAction(primary: true)
                 .smokeRenderedLabel("meeting-create")
+                if !model.isPrivate, scope != nil {
+                    Button("Подготовить 1:1", systemImage: "list.bullet.clipboard") { prepare(person) }
+                        .traceAction()
+                        .smokeRenderedLabel("meeting-prepare")
+                }
             }
             if !model.isPrivate {
                 Button("Встреча по проекту…", systemImage: "person.3") { openForm(projectMeeting: true) }
@@ -208,9 +249,10 @@ struct MeetingView: View {
 
     private func openForm(projectMeeting: Bool, project: TraceProject? = nil, person: TracePerson? = nil,
                           date: Date? = nil, body: String = "", slotScope: SharedSearchScope? = nil,
-                          durationMinutes: Int? = nil) {
+                          durationMinutes: Int? = nil, type: MeetingType? = nil) {
         var draft = MeetingDraft()
         draft.body = body
+        draft.meetingType = type?.rawValue
         draft.dueAt = date
         draft.durationMinutes = durationMinutes
         draft.isProjectMeeting = projectMeeting

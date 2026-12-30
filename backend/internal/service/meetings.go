@@ -31,14 +31,21 @@ func (s *Service) meetings(ctx context.Context, request rpc.Request) (any, *rpc.
 		result, err := s.agenda(ctx, request.Params)
 		return result, recordsProblem(err), false
 	}
+	decisions, updates := request.Params["decisions"], request.Params["updates"]
+	delete(request.Params, "decisions")
+	delete(request.Params, "updates")
 	meeting, actions, err := parseMeeting(request.Params)
+	if err != nil {
+		return nil, recordsProblem(err), false
+	}
+	extra, err := parseMeetingReview(meeting, actions, decisions, updates)
 	if err != nil {
 		return nil, recordsProblem(err), false
 	}
 	if _, err := s.inspect(ctx); err != nil {
 		return nil, recordsProblem(err), false
 	}
-	result, err := store.CreateMeeting(ctx, s.pool, meeting, actions)
+	result, err := store.CreateMeeting(ctx, s.pool, meeting, actions, extra)
 	return result, recordsProblem(err), false
 }
 

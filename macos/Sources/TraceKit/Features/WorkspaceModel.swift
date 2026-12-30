@@ -408,6 +408,12 @@ public final class WorkspaceModel {
         resetPersonal()
     }
 
+    func preparedMeetingDidChange() {
+        entryChange += 1
+        sharedSearch.reset()
+        overview.reset()
+    }
+
     func importDidFinish() {
         resetWorkspaceCaches(preserveDraft: true)
         sharedSearch.reset()
@@ -550,9 +556,15 @@ public final class WorkspaceModel {
         _ = await transfer.runAutomaticBackup()
     }
 
-    var canSwitchDatabase: Bool {
+    private var workspaceIdle: Bool {
         !closing && !isChecking && !transfer.busy && !importBusy && !switchingDatabase
-            && !handlingReminder && !inbox.hasChanges && !capture.saving && !planner.saving && !inbox.batchBusy
+            && !handlingReminder && !capture.saving && !planner.saving && !inbox.batchBusy
+    }
+
+    var canSwitchDatabase: Bool { workspaceIdle && !inbox.hasChanges }
+
+    func canPrepareMeeting(_ id: UUID) -> Bool {
+        workspaceIdle && !inbox.busy && (!inbox.hasChanges || inbox.selection != id)
     }
 
     func applyPlannerChange(_ change: PlannerChange) async {

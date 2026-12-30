@@ -12,12 +12,24 @@ struct FocusView: View {
     @State private var showFilters = false
     @State private var inspected: UUID?
     @State private var showReminders = false
+    @State private var showCommitments = false
     @State private var dateEntry: TraceEntry?
     @State private var newEntry: FocusCreationDraft?
     @State private var clockChange = 0
     private static let textIndent = TraceSpacing.iconRail + TraceSpacing.inline
 
     var body: some View {
+        if showCommitments {
+            CommitmentView(focus: model, reminders: reminders, openEntry: openEntry) {
+                showCommitments = false
+            }
+            .onChange(of: scope) { _, _ in showCommitments = false }
+        } else {
+            focusContent
+        }
+    }
+
+    private var focusContent: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 640
             let inset: CGFloat = compact ? 16 : 30
@@ -202,6 +214,18 @@ struct FocusView: View {
                     if visible { Task { await model.prepareCreationOptions() } }
                 }
                 Spacer(minLength: 2)
+                Button {
+                    showCommitments = true
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Договорённости", systemImage: "checklist").fixedSize()
+                        Image(systemName: "checklist")
+                    }
+                }
+                .traceAction()
+                .accessibilityLabel("Договорённости")
+                .help("Договорённости, сроки и результаты")
+                .smokeRenderedLabel("focus-commitments")
                 if model.filters != .init() {
                     Button("Сбросить фильтры", systemImage: "xmark.circle") { model.filters = .init() }
                         .labelStyle(.iconOnly)
@@ -496,7 +520,7 @@ private struct FocusFilterDisclosure: DisclosureGroupStyle {
     }
 }
 
-private struct FocusDatesForm: View {
+struct FocusDatesForm: View {
     @Environment(\.dismiss) private var dismiss
     let entry: TraceEntry
     let model: FocusModel

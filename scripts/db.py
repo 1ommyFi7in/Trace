@@ -227,13 +227,34 @@ class Cluster:
         require(admin and re.fullmatch('[a-f0-9]{64}', password), 'Неправильный формат секрета')
         return password
 
+    def _start_test_database(self):
+        # Docker binds after the candidate socket closes. A concurrent process
+        # can take the port in between, even when the probe succeeded.
+        used = set(PROFILE_PORTS.values())
+        for attempt in range(3):
+            try:
+                self.compose('up', '-d', '--wait', '--wait-timeout', '120', 'db', stderr=subprocess.PIPE)
+                return
+            except subprocess.CalledProcessError as error:
+                detail = (error.stderr or b'').decode('utf-8', 'replace').lower()
+                conflict = (f'127.0.0.1:{self.port}:' in detail and 'bind: address already in use' in detail)
+                if not conflict or attempt == 2:
+                    print(detail, file=sys.stderr, end='')
+                    raise
+                used.add(self.port)
+                self.port = choose_test_port(used)
+
     def start(self):
-        if not any(os.path.lexists(path) for path in (self.active, self.admin, self.password)):
+        fresh = not any(os.path.lexists(path) for path in (self.active, self.admin, self.password))
+        if fresh:
             for path in [self.admin,self.password]:
                 atomic(path,secrets.token_hex(32),create_only=True)
         pw = self.check_secrets()
         name = self.state()['database'] if os.path.lexists(self.active) else None
-        self.compose('up','-d','--wait','--wait-timeout','120','db')
+        if fresh and re.fullmatch(r'trace_test_[0-9a-f]{12}', self.project):
+            self._start_test_database()
+        else:
+            self.compose('up','-d','--wait','--wait-timeout','120','db')
         if name:
             schema, _ = self.verify_metadata(name)
             if schema < len(self.registry):

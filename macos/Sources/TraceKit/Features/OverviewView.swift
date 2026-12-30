@@ -188,6 +188,9 @@ struct OverviewView: View {
                     openMeeting(next)
                 }
             }
+            TimelineView(.periodic(from: .now, by: 60)) { clock in
+                UpcomingBriefView(workspace: model, now: clock.date, zone: calendarZone)
+            }
             priorities
             let otherWaiting = overview.waiting.filter { item in
                 !attentionItems.contains { $0.id == item.id }

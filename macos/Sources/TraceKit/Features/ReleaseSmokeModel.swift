@@ -1,3 +1,16 @@
+#if DEBUG || TRACE_RELEASE_SMOKE
+import ScreenCaptureKit
+
+// Only retry a transient frame acquisition failure. A permission error is final.
+public enum SmokeWindowCapture {
+    public static let attempts = 4
+    public static func shouldRetry(_ error: NSError, attempt: Int) -> Bool {
+        attempt + 1 < attempts && error.domain == SCStreamErrorDomain &&
+            error.code == SCStreamError.Code.internalError.rawValue
+    }
+}
+#endif
+
 #if TRACE_RELEASE_SMOKE
 import Foundation
 

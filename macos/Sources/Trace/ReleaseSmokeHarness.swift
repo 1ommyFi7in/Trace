@@ -71,6 +71,12 @@ struct ReleaseSmokeHarness {
 
     private let root: URL
     private let fixture: Fixture
+    private var isProductScenario: Bool {
+        ["commitments", "one-to-one", "meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
+    }
+    private var isWorkspaceScenario: Bool {
+        (isProductScenario || ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase))
+    }
     let environment: [String: String]
     private let recordedReminders = SmokeReminderCenter()
     private let keyboard = SmokeKeyboard()
@@ -144,7 +150,7 @@ struct ReleaseSmokeHarness {
         let result: [String: Any]
         do {
             guard monitor != nil else { throw ReleaseSmokeModel.Failure.check("smoke_keyboard_monitor") }
-            if ["macos-layout", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase),
+            if isWorkspaceScenario || ["macos-layout", "workspace-design", "smart-input", "project-summary"].contains(fixture.phase),
                let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                session["CGSSessionScreenIsLocked"] as? Bool == true {
                 throw ReleaseSmokeModel.Failure.check("macos_session_screen_locked")
@@ -276,9 +282,21 @@ struct ReleaseSmokeHarness {
                     )
                     throw error
                 }
-            } else if ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase) {
+            } else if isWorkspaceScenario {
                 do {
-                    if fixture.phase == "glass-workspace" {
+                    if fixture.phase == "apple-calendar" {
+                        snapshot = try await appleCalendar(model: model, window: window)
+                    } else if fixture.phase == "project-health" {
+                        snapshot = try await projectHealth(model: model, window: window)
+                    } else if fixture.phase == "manager-reports" {
+                        snapshot = try await managerReports(model: model, window: window, files: files)
+                    } else if fixture.phase == "meeting-analysis" {
+                        snapshot = try await meetingAnalysis(model: model, window: window)
+                    } else if fixture.phase == "one-to-one" {
+                        snapshot = try await oneOnOne(model: model, window: window)
+                    } else if fixture.phase == "commitments" {
+                        snapshot = try await commitments(model: model, window: window)
+                    } else if fixture.phase == "glass-workspace" {
                         snapshot = try await glassWorkspace(model: model, window: window)
                     } else if fixture.phase == "daily-workspace" {
                         snapshot = try await dailyWorkspace(model: model, window: window)
@@ -381,17 +399,17 @@ struct ReleaseSmokeHarness {
             // The parent inspects the failed UI report and copies the diagnostics.
             exit(0)
         }
-        if ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase) {
+        if isWorkspaceScenario || ["macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input"].contains(fixture.phase) {
             model.commandPalettePresented = false
             for window in NSApp.windows {
                 if let sheet = window.attachedSheet {
                     window.endSheet(sheet, returnCode: .cancel)
-                    if ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase) { sheet.orderOut(nil) }
+                    if isWorkspaceScenario { sheet.orderOut(nil) }
                 }
             }
             try? await Task.sleep(for: .milliseconds(300))
         }
-        if ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase), result["ok"] as? Bool == false {
+        if isWorkspaceScenario, result["ok"] as? Bool == false {
             await model.close()
             exit(EXIT_FAILURE)
         }
@@ -576,7 +594,7 @@ struct ReleaseSmokeHarness {
         var selection: Task<Void, Never>?
     }
 
-    private func pickMenuOption(_ title: String, using marker: String, in window: NSWindow,
+    func pickMenuOption(_ title: String, using marker: String, in window: NSWindow,
                                 trailing: Bool = false) async throws {
         let choice = MenuChoice()
         let center = NotificationCenter.default
@@ -1357,7 +1375,7 @@ struct ReleaseSmokeHarness {
             }
             return nil
         }
-        if (text.hasPrefix("workspace-") || ["patch20", "workspace-design", "daily-workspace", "glass-workspace"].contains(fixture.phase)),
+        if (text.hasPrefix("workspace-") || (isProductScenario || ["patch20", "workspace-design", "daily-workspace", "glass-workspace"].contains(fixture.phase))),
            let frame = window.contentView?.superview {
             return find(frame)
         }
@@ -1497,7 +1515,7 @@ struct ReleaseSmokeHarness {
 
     private func bitmap(_ window: NSWindow) throws -> NSBitmapImageRep {
         guard let content = window.contentView,
-              let view = ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "daily-workspace", "glass-workspace"].contains(fixture.phase) ? content.superview ?? window.contentView : window.contentView,
+              let view = (isProductScenario || ["layout", "usability", "macos-layout", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "daily-workspace", "glass-workspace"].contains(fixture.phase)) ? content.superview ?? window.contentView : window.contentView,
               view.window === window,
               let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw ReleaseSmokeModel.Failure.check("capture")
@@ -1513,14 +1531,14 @@ struct ReleaseSmokeHarness {
             guard NSApp.windows.contains(where: {
                 $0.isVisible && visibleLabel("workspace-menu-panel", window: $0) != nil
             }) else { throw ReleaseSmokeModel.Failure.check("menu_missing_at_capture") }
-        } else if ["planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase), !name.hasPrefix("failed-") {
+        } else if (isProductScenario || ["planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase)), !name.hasPrefix("failed-") {
             try await waitForPlanningKey(window, step: "capture_key:" + name)
         }
         let image: NSBitmapImageRep
         #if compiler(>=5.10)
-        if ["source", "destination", "layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase), #available(macOS 14.4, *) {
+        if (isProductScenario || ["source", "destination", "layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase)), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
-            image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window))
+            image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window, name: name))
         } else {
             image = try bitmap(window)
         }
@@ -1534,7 +1552,30 @@ struct ReleaseSmokeHarness {
     }
     #if compiler(>=5.10)
     @available(macOS 14.4, *)
-    private func captureOwnWindow(_ window: NSWindow) async throws -> CGImage {
+    private func captureOwnWindow(_ window: NSWindow, name: String) async throws -> CGImage {
+        // A newly presented or resized sheet may not yet be available to ScreenCaptureKit.
+        // Retry only the read, never the clicks or writes leading up to it.
+        for attempt in 0..<SmokeWindowCapture.attempts {
+            try Task.checkCancellation()
+            do {
+                return try await captureWindowFrame(window)
+            } catch let error as ReleaseSmokeModel.Failure {
+                throw error
+            } catch {
+                let issue = error as NSError
+                let step = "capture_\(name)_\(issue.domain)_\(issue.code)"
+                guard SmokeWindowCapture.shouldRetry(issue, attempt: attempt) else {
+                    throw ReleaseSmokeModel.Failure.check(step)
+                }
+                FileHandle.standardError.write(Data((step + "\n").utf8))
+                try await Task.sleep(for: .milliseconds(350 * (1 << attempt)))
+            }
+        }
+        throw ReleaseSmokeModel.Failure.check("capture_" + name)
+    }
+
+    @available(macOS 14.4, *)
+    private func captureWindowFrame(_ window: NSWindow) async throws -> CGImage {
         let content = try await SCShareableContent.currentProcess
         let process = ProcessInfo.processInfo.processIdentifier
         let identifier = CGWindowID(window.windowNumber)
@@ -1546,7 +1587,7 @@ struct ReleaseSmokeHarness {
         configuration.width = Int(window.frame.width * window.backingScaleFactor)
         configuration.height = Int(window.frame.height * window.backingScaleFactor)
         configuration.showsCursor = false
-        if ["reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase) {
+        if (isProductScenario || ["reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase)) {
             configuration.includeChildWindows = true
         }
         configuration.ignoreShadowsSingleWindow = true

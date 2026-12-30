@@ -83,6 +83,7 @@ func (s *Service) resetCursors(workspace string) {
 	s.cursorWorkspace = workspace
 	s.focusCursors = nil
 	s.searchCursors = nil
+	s.historyCursors = nil
 }
 
 // Validate the token before opening a connection, then ensure inspection

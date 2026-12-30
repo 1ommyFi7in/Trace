@@ -45,7 +45,7 @@ extension ReleaseSmokeHarness {
         try await press(marker, window: window)
     }
 
-    private func planningSheet(_ parent: NSWindow, first marker: String) async throws -> NSWindow {
+    func planningSheet(_ parent: NSWindow, first marker: String) async throws -> NSWindow {
         let sheet = try await wait("sheet:" + marker) {
             guard let sheet = parent.attachedSheet, sheet.isVisible else { return nil as NSWindow? }
             return sheet
@@ -55,7 +55,7 @@ extension ReleaseSmokeHarness {
         return sheet
     }
 
-    private func planningDismissed(_ window: NSWindow, step: String) async throws {
+    func planningDismissed(_ window: NSWindow, step: String) async throws {
         _ = try await wait(step) { window.attachedSheet == nil ? true : nil }
         try await waitForWorkspaceKey(window, step: step + "_key")
     }

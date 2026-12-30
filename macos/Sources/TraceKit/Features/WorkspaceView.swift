@@ -220,6 +220,13 @@ public struct WorkspaceView: View {
         .onChange(of: model.inbox.selection) { _, _ in
             model.entrySelectionChanged()
         }
+        .onChange(of: model.section) { _, section in
+            if section != .meetings && section != .inbox { model.meetings.preparation = nil }
+        }
+        .onChange(of: model.sharedSearchScope) { _, _ in
+            if case .prepare? = meetingDestination { meetingDestination = nil }
+            model.meetings.preparation = nil
+        }
         .sheet(isPresented: $model.commandPalettePresented, onDismiss: followPaletteSelection) {
             TraceCommandPalette(model: model, availableSize: windowSize.value) { item in
                 if let scope = model.sharedSearchScope {
@@ -296,7 +303,8 @@ public struct WorkspaceView: View {
                 .navigationTitle(WorkspaceSection.calendar.title)
         } else if model.section == .people {
             DirectoryView(model: model.people, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
-                          startPersonMeeting: { startMeeting(.person($0)) }, detailReveal: model.detailReveal)
+                          startPersonMeeting: { startMeeting(.person($0)) },
+                          preparePersonMeeting: { startMeeting(.prepare($0)) }, detailReveal: model.detailReveal)
                 .navigationTitle("Люди")
         } else if model.section == .projects {
             DirectoryView(model: model.projects, openEntry: { openLinkedEntry($0) }, openPerson: openPerson,
@@ -308,7 +316,7 @@ public struct WorkspaceView: View {
                         openPeople: { model.section = .people }) { openLinkedEntry(EntryDestination($0)) }
                 .navigationTitle(WorkspaceSection.meetings.title)
         } else if model.section == .quarter {
-            QuarterView(model: model.quarter)
+            QuarterView(model: model.quarter, workspace: model)
                 .navigationTitle("Итоги и отчёты")
         } else if model.section == .personal && model.personalOpen {
             PersonalView(notes: model.personal, meetings: model.personalMeetings, quarter: model.personalQuarter,
@@ -374,6 +382,9 @@ public struct WorkspaceView: View {
         case .people:
             title = "К человеку"
             destination = "к карточке человека"
+        case .meetings:
+            title = model.meetings.preparation == nil ? "К встречам" : "К подготовке"
+            destination = model.meetings.preparation == nil ? "к встречам" : "к подготовке 1:1"
         case .projects:
             title = "К проекту"
             destination = "к карточке проекта"
