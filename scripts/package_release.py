@@ -25,6 +25,7 @@ IMPORT_KIT = (
     'scripts/db.py',
     'scripts/automatic_backup.py',
     'scripts/storage_migrations.py',
+    'scripts/meeting_deadlines.py', 'scripts/meeting_speech.py',
     'scripts/meeting_import.py',
     'scripts/obsidian_import.py',
     'scripts/obsidian_vault.py',

@@ -72,7 +72,7 @@ struct ReleaseSmokeHarness {
     private let root: URL
     private let fixture: Fixture
     private var isProductScenario: Bool {
-        ["commitments", "one-to-one", "meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
+        ["commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
     }
     private var isWorkspaceScenario: Bool {
         (isProductScenario || ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase))
@@ -292,6 +292,8 @@ struct ReleaseSmokeHarness {
                         snapshot = try await managerReports(model: model, window: window, files: files)
                     } else if fixture.phase == "meeting-analysis" {
                         snapshot = try await meetingAnalysis(model: model, window: window)
+                    } else if fixture.phase == "precise-meeting-analysis" {
+                        snapshot = try await preciseMeetingAnalysis(model: model, window: window, files: files)
                     } else if fixture.phase == "one-to-one" {
                         snapshot = try await oneOnOne(model: model, window: window)
                     } else if fixture.phase == "commitments" {
@@ -440,6 +442,7 @@ struct ReleaseSmokeHarness {
             quick.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? true : nil
         }
         try await capture(quick, name: "quick-entry-markdown-dark")
+        try await waitForKeySmokeWindow(quick, step: "quick_markdown_key_before_save")
         try key("\r", code: 36, modifiers: .command, window: quick)
         _ = try await wait("quick_markdown_source_preserved") {
             !quick.isVisible && ReleaseSmokeModel.layoutSelection(model) == quickSource ? true : nil
@@ -456,6 +459,7 @@ struct ReleaseSmokeHarness {
         }
         try await press("quick-entry-private", window: personal)
         _ = try await wait("private_capture_toggle") { FocusMarkdownReleaseSmoke.quickDraftIsPrivate(model) ? true : nil }
+        try await waitForKeySmokeWindow(personal, step: "private_quick_key_before_save")
         try key("\r", code: 36, modifiers: .command, window: personal)
         _ = try await wait("private_quick_markdown_saved") {
             !personal.isVisible && model.section == .focus ? true : nil
@@ -1221,18 +1225,22 @@ struct ReleaseSmokeHarness {
                 ? true : nil
         }
         try await capture(quick, name: "quick-entry-" + (text.contains("релиза") ? "first" : "second"))
+        try await saveKeyboardDraft(text, in: quick, model: model)
+        let _ = try await wait("usability_quick_save") {
+            !quick.isVisible && ReleaseSmokeModel.layoutSelection(model) == text ? true : nil
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func saveKeyboardDraft(_ text: String, in quick: NSWindow, model: WorkspaceModel) async throws {
         try await waitForKeySmokeWindow(quick, step: "quick_key_before_save")
-        _ = try await wait("usability_quick_ready_before_save") {
+        _ = try await wait("quick_ready_before_save") {
             guard NSApp.isActive, quick.isKeyWindow,
                   (quick.firstResponder as? NSTextView)?.string == text,
                   ReleaseSmokeModel.quickCanSave(model, text: text) else { return nil as Bool? }
             return true
         }
         try key("\r", code: 36, modifiers: .command, window: quick)
-        let _ = try await wait("usability_quick_save") {
-            !quick.isVisible && ReleaseSmokeModel.layoutSelection(model) == text ? true : nil
-        }
-        window.makeKeyAndOrderFront(nil)
     }
 
     func waitForKeySmokeWindow(_ window: NSWindow, step: String) async throws {
@@ -1275,16 +1283,18 @@ struct ReleaseSmokeHarness {
             }
         }
         let input = "Synthetic keyboard capture"
+        try await waitForKeySmokeWindow(quick, step: "quick_key_before_input")
         let editor = try await wait("quick_editor") { quick.firstResponder as? NSTextView }
         try key(input, code: 0, window: quick)
         let _ = try await wait("quick_keyboard_text") { editor.string == input ? true : nil }
         try await capture(quick, name: "quick-entry-light")
-        try key("\r", code: 36, modifiers: .command, window: quick)
+        try await saveKeyboardDraft(input, in: quick, model: model)
         let _ = try await wait("quick_keyboard_save") {
             !quick.isVisible && ReleaseSmokeModel.layoutSelection(model) == input ? true : nil
         }
 
         window.makeKeyAndOrderFront(nil)
+        try await waitForWorkspaceKey(window, step: "inbox_key_after_quick_save")
         let inboxEditor = try await wait("inbox_editor") {
             findTextEditor(window.contentView, text: input)
         }
@@ -1438,10 +1448,7 @@ struct ReleaseSmokeHarness {
     // AppKit sends editing commands through the key window, while a plain
     // character can reach an inactive editor. Never replace a partial selection.
     func selectAllText(in window: NSWindow) async throws {
-        if !NSApp.isActive, NSApp.keyWindow == nil || NSApp.keyWindow === window {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-        }
+        try await waitForKeySmokeWindow(window, step: "select_all_key_window")
         let editor = try await wait("select_all_active_editor") {
             guard NSApp.isActive, NSApp.keyWindow === window, window.isKeyWindow,
                   let editor = window.firstResponder as? NSTextView, editor.isEditable else {
@@ -1565,13 +1572,52 @@ struct ReleaseSmokeHarness {
                 let issue = error as NSError
                 let step = "capture_\(name)_\(issue.domain)_\(issue.code)"
                 guard SmokeWindowCapture.shouldRetry(issue, attempt: attempt) else {
-                    throw ReleaseSmokeModel.Failure.check(step)
+                    guard SmokeWindowCapture.canRenderLocally(issue) else {
+                        throw ReleaseSmokeModel.Failure.check(step)
+                    }
+                    FileHandle.standardError.write(Data((step + "_AppKit\n").utf8))
+                    return try renderOwnedWindows(window, name: name)
                 }
                 FileHandle.standardError.write(Data((step + "\n").utf8))
                 try await Task.sleep(for: .milliseconds(350 * (1 << attempt)))
             }
         }
         throw ReleaseSmokeModel.Failure.check("capture_" + name)
+    }
+
+    // AppKit renders only this test process's visible window hierarchy. Sheets and popovers
+    // have their own views, so caching the parent alone would omit the UI under test.
+    private func renderOwnedWindows(_ window: NSWindow, name: String) throws -> CGImage {
+        let frame = window.frame
+        let scale = window.backingScaleFactor
+        guard window.isVisible, !window.isMiniaturized, !frame.isEmpty,
+              let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw ReleaseSmokeModel.Failure.check("render_window_" + name) }
+        context.scaleBy(x: scale, y: scale)
+        var drawn = Set<ObjectIdentifier>()
+        func draw(_ item: NSWindow) throws {
+            guard item.isVisible, item.frame.intersects(frame), drawn.insert(ObjectIdentifier(item)).inserted else { return }
+            item.displayIfNeeded()
+            guard let content = item.contentView, let view = content.superview ?? item.contentView,
+                  view.window === item, !view.bounds.isEmpty,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+            else { throw ReleaseSmokeModel.Failure.check("render_view_" + name) }
+            item.effectiveAppearance.performAsCurrentDrawingAppearance {
+                view.cacheDisplay(in: view.bounds, to: rep)
+            }
+            guard let image = rep.cgImage else { throw ReleaseSmokeModel.Failure.check("render_image_" + name) }
+            context.draw(image, in: item.frame.offsetBy(dx: -frame.minX, dy: -frame.minY))
+            for child in item.childWindows ?? [] { try draw(child) }
+            if let sheet = item.attachedSheet { try draw(sheet) }
+        }
+        try draw(window)
+        if name == "glass-menu", let menu = NSApp.windows.first(where: {
+            $0.isVisible && visibleLabel("workspace-menu-panel", window: $0) != nil
+        }) { try draw(menu) }
+        guard let result = context.makeImage() else { throw ReleaseSmokeModel.Failure.check("render_" + name) }
+        return result
     }
 
     @available(macOS 14.4, *)

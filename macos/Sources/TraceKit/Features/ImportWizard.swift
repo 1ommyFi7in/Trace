@@ -13,6 +13,7 @@ private struct ImportRequest: Encodable {
     var source: String?
     var project: String?
     var timeZone: String?
+    var meetingDate: String?
     var aliases: [String: String]?
     var owners: [String: String]?
     var choices: [String: String]?
@@ -61,6 +62,12 @@ private struct ImportResponse: Decodable {
             let canUpdate: Bool
         }
 
+        struct ReviewHint: Decodable {
+            let line: Int
+            let text: String
+            let reason: String
+        }
+
         struct Issue: Decodable {
             let line: Int?
             let message: String
@@ -82,6 +89,7 @@ private struct ImportResponse: Decodable {
         let previous: [Record]
         let matches: [Match]
         let issues: [Issue]
+        let reviewHints: [ReviewHint]?
 
         func owner(_ action: Action) -> String {
             if action.status == "self" { return "Я" }
@@ -167,6 +175,9 @@ struct ImportWizard: View {
     @State private var owners: [String: String] = [:]
     @State private var choices: [String: String] = [:]
     @State private var dropTargeted = false
+    @State private var meetingDate: Date?
+    @State private var showOptions = false
+    @State private var showHints = false
     @State private var review: ImportResponse?
     @State private var approvedRequest: ImportRequest?
     @State private var error: String?
@@ -283,7 +294,12 @@ struct ImportWizard: View {
                     Button("Отменить") { dismiss() }.keyboardShortcut(.cancelAction)
                         .smokeRenderedLabel("import-cancel")
                     if let review {
-                        Button("Назад") { resetPreview() }
+                        Button(review.plan?.reviewHints?.isEmpty == false ? "К тексту" : "Назад") {
+                            resetPreview()
+                            if summary { sourceFocused = true }
+                        }
+                        .help(summary ? "Вернуться к редактированию исходного текста" : "Вернуться к параметрам импорта")
+                        .smokeRenderedLabel(summary ? "analysis-edit" : nil)
                         if review.status == "preview", approvedRequest != nil {
                             Button("Импортировать…") { confirm = true }
                                 .keyboardShortcut(.defaultAction)
@@ -332,6 +348,12 @@ struct ImportWizard: View {
         }
         .onChange(of: createMissing) { clearSelections() }
         .onChange(of: sourceId) { if summary { clearSelections() } }
+        .onChange(of: meetingDate) {
+            // A different deadline may change which previous actions can be updated.
+            choices = [:]
+            confirm = false
+            resetPreview()
+        }
     }
 
     private var dropArea: some View {
@@ -382,6 +404,7 @@ struct ImportWizard: View {
             if !personal {
                 Toggle("Создать недостающие карточки участников", isOn: $createMissing)
             }
+            meetingOptions
             TraceMarkdownEditor(text: $source, label: "Текст саммари", minHeight: 82, compact: true,
                                 focus: $sourceFocused, accessibilityID: "import-summary-text",
                                 placeholder: "Обсудили проект «Маяк».\nМарина Волкова: проверю отчёт завтра.")
@@ -389,6 +412,44 @@ struct ImportWizard: View {
                 .onChange(of: source) { clearSelections() }
             LabeledContent("Часовой пояс", value: model.focus.calendarZone.identifier)
         }
+    }
+
+    private var meetingOptions: some View {
+        DisclosureGroup(isExpanded: $showOptions) {
+            TraceChoiceRow {
+                Toggle("Указать дату встречи", isOn: Binding(
+                    get: { meetingDate != nil },
+                    set: { meetingDate = $0 ? Date() : nil }
+                ))
+                .toggleStyle(.checkbox)
+                .fixedSize()
+                .smokeRenderedLabel("analysis-date-enable")
+                if let date = Binding($meetingDate) {
+                    DatePicker("Дата встречи", selection: date, displayedComponents: .date)
+                        .labelsHidden()
+                        .environment(\.calendar, Calendar(identifier: .gregorian))
+                        .environment(\.timeZone, model.focus.calendarZone)
+                        .smokeRenderedLabel("analysis-date")
+                }
+            }
+            Text("Trace рассчитает сроки «сегодня» и «завтра» от указанной даты. Дата встречи в календаре не изменится.")
+                .font(.callout)
+                .foregroundStyle(TraceTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } label: {
+            Text("Дополнительные параметры")
+                .smokeRenderedLabel("analysis-options")
+        }
+        .disclosureGroupStyle(ImportDisclosureStyle())
+    }
+
+    private func dateKey(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = model.focus.calendarZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
     }
 
     @ViewBuilder private var vaultFields: some View {
@@ -425,6 +486,9 @@ struct ImportWizard: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 overview(plan, applied: applied)
+                if !applied, let hints = plan.reviewHints, !hints.isEmpty {
+                    manualReview(hints)
+                }
                 if !applied, !matches.isEmpty {
                     VStack(alignment: .leading, spacing: TraceSpacing.related) {
                         Label("Похожие поручения", systemImage: "square.on.square")
@@ -480,6 +544,34 @@ struct ImportWizard: View {
         }
     }
 
+    private func manualReview(_ hints: [Plan.ReviewHint]) -> some View {
+        DisclosureGroup(isExpanded: $showHints) {
+            Text("Фразы останутся в тексте встречи. Trace не создаст по ним задач или решений. Чтобы уточнить формулировку, нажмите «К тексту».")
+                .font(.callout)
+                .foregroundStyle(TraceTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(hints.indices, id: \.self) { index in
+                let hint = hints[index]
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Строка \(hint.line)").font(.caption.weight(.semibold))
+                    Text(verbatim: hint.text).textSelection(.enabled)
+                    Text(verbatim: hint.reason).font(.callout).foregroundStyle(TraceTheme.muted)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .smokeRenderedLabel("analysis-hint:\(hint.line)")
+            }
+        } label: {
+            Label("Проверить вручную · \(hints.count)", systemImage: "text.magnifyingglass")
+                .font(.headline)
+                .foregroundStyle(TraceTheme.warning)
+                .smokeRenderedLabel("analysis-hints")
+        }
+        .disclosureGroupStyle(ImportDisclosureStyle())
+        .tracePanel(padding: TraceSpacing.related)
+    }
+
     private func overview(_ plan: Plan, applied: Bool) -> some View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             HStack(alignment: .firstTextBaseline, spacing: TraceSpacing.related) {
@@ -496,6 +588,10 @@ struct ImportWizard: View {
                     .foregroundStyle(TraceTheme.ocean)
             } else if plan.project == nil {
                 projectPicker
+            }
+            if let meetingDate {
+                Label("Сроки рассчитаны от \(dateKey(meetingDate)) · \(model.focus.calendarZone.identifier)", systemImage: "clock")
+                    .font(.callout).foregroundStyle(TraceTheme.muted)
             }
             if !plan.attendees.isEmpty {
                 let names = plan.attendees.map { entry in
@@ -678,6 +774,7 @@ struct ImportWizard: View {
     }
 
     private func resetPreview() {
+        showHints = false
         review = nil
         approvedRequest = nil
         error = nil
@@ -697,6 +794,7 @@ struct ImportWizard: View {
             request.private = personal
             request.createMissing = !personal && createMissing
             request.timeZone = model.focus.calendarZone.identifier
+            request.meetingDate = meetingDate.map(dateKey)
             request.aliases = aliases
             request.owners = owners
             request.choices = choices.isEmpty ? nil : choices
@@ -765,6 +863,29 @@ struct ImportWizard: View {
                     self.error = "Не удалось завершить импорт. Проверьте Python 3.9+, подключение и данные перед повтором."
                 }
             }
+        }
+    }
+}
+
+private struct ImportDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: TraceSpacing.inline) {
+            Button {
+                configuration.isExpanded.toggle()
+            } label: {
+                HStack(spacing: TraceSpacing.inline) {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TraceTheme.muted)
+                        .accessibilityHidden(true)
+                    configuration.label
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Развёрнуто" : "Свёрнуто")
+            if configuration.isExpanded { configuration.content }
         }
     }
 }

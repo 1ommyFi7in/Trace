@@ -14,7 +14,7 @@ class Runner(unittest.TestCase):
             shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
             shutil.copytree(ROOT / 'tasks', repo / 'tasks')
             for default, override in [(None, None), ('next', None), ('02', None),
-                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32'))]:
+                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33'))]:
                 with self.subTest(default=default, override=override):
                     env = os.environ.copy()
                     env.pop('TASK', None)
@@ -124,6 +124,7 @@ exit 1
                 '10': ['task release', 'acceptance 10'], '26': ['acceptance 26'],
                 '27': ['acceptance 27'], '28': ['acceptance 28'], '29': ['acceptance 29'],
                 '30': ['acceptance 30'], '31': ['acceptance 31'], '32': ['acceptance 32'],
+                '33': ['acceptance 33'],
             }.items():
                 with self.subTest(task=task):
                     self.assertIn(f'CHECKED {task}', invoke('verify', f'TASK={task}'))
@@ -131,7 +132,7 @@ exit 1
                     commands.unlink()
                     self.assertFalse((repo / f'.agent/{task}.json').exists())
                     self.assertIn(f'CHECKED {task}-', invoke('status'))
-            invoke('verify', 'TASK=33', success=False)
+            invoke('verify', 'TASK=34', success=False)
             invoke('verify-release', 'TASK=05', success=False)
             self.assertFalse(commands.exists())
 
@@ -170,7 +171,7 @@ exit 1
             expected = [f'task {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
                                                     'test-swift', 'debug', 'release')]
             expected.append('build smoke')
-            for n in range(2, 33):
+            for n in range(2, 34):
                 option = {3: ' --quick-check', 5: ' --inbox-only'}.get(n, '')
                 if n >= 9 and n not in (14, 17):
                     option = ' --built'
@@ -190,8 +191,8 @@ exit 1
             self.assertIn('Начни с задачи 02.', invoke('prompt'))
             invoke('verify-release', success=False)
             self.assertEqual(before, {p: p.read_bytes() for p in (repo / '.agent').glob('*.json')})
-            (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/33-impeccable-workspace.md')
-            self.assertIn('Ожидались задачи 01–32', invoke('status', success=False))
+            (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/34-impeccable-workspace.md')
+            self.assertIn('Ожидались задачи 01–33', invoke('status', success=False))
 
 
 class SmokeRunner(unittest.TestCase):

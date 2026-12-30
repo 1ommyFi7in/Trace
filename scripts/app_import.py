@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Single JSON request on stdin from Trace. Run with python3 -I -B."""
 import contextlib
+from datetime import date
 import io
 import json
 import os
@@ -108,7 +109,14 @@ def check_request(data):
         check(re.fullmatch('[a-f0-9]{64}', data['fingerprint']))
     if kind == 'summary':
         check(data.keys() <= common | {'project', 'source', 'private', 'createMissing',
-                                      'timeZone', 'aliases', 'owners', 'choices'})
+                                      'timeZone', 'aliases', 'owners', 'choices', 'meetingDate'})
+        if 'meetingDate' in data:
+            value = data['meetingDate']
+            check(isinstance(value, str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value))
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                raise meeting.ImportError('Укажите существующую дату встречи.') from None
         check(data['project'] == '' or meeting.UUID.fullmatch(data['project']))
         for key in ('aliases', 'owners', 'choices'):
             check(isinstance(data.get(key, {}), dict)
@@ -146,7 +154,7 @@ def summary(client, data, health):
     people = list(client.pages('people.list', includeArchived=True))
     plan = meeting.build_plan(source, args.source_id, args.profile, health, project, people,
                               aliases, private, args.create_missing, zone, owner_overrides=overrides,
-                              assisted_rows=rows)
+                              assisted_rows=rows, meeting_date=date.fromisoformat(data['meetingDate']) if 'meetingDate' in data else None)
     meeting.compare_summary(client, plan, data.get('choices', {}), project_issue)
     meeting.check_preview(client, plan)
     if 'fingerprint' in data:

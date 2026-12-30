@@ -166,5 +166,150 @@ class TranscriptTests(unittest.TestCase):
         self.assertFalse(self.writes)
 
 
+    def parse_lines(self, *lines, **fields):
+        source = "\n".join(["Проект: Атлас", "Участники: Алёна Соколова", *lines])
+        return self.analyze(source=source, **({"meetingDate": "2031-02-17"} | fields))
+
+    def test_speaker_formats_and_real_dates(self):
+        for phrase, who, task, due in [
+            ("[00:45] Алёна: Разверну стенд до пятницы.", PERSON, "Развернуть стенд", "02-21T00:00"),
+            ("(01:02:03) Алёна — завтра в 9:05 отправлю протокол", PERSON, "Отправить протокол", "02-18T09:05"),
+            ("**Алёна Соколова:** Я проверю сборку завтра в 09:15", PERSON, "Проверить сборку", "02-18T09:15"),
+            ("Алёна:\nЯ отправлю завтра отчёт", PERSON, "Отправить отчёт", "02-18T00:00"),
+            ("Иван Орлов 00:31\nЯ обновлю текст сегодня.", OTHER, "Обновить текст", "02-17T00:00"),
+            ("Алёна: Берусь согласовать отчёт к следующей среде.", PERSON, "согласовать отчёт", "02-26T00:00"),
+            ("Алёна: Возьму на себя проверку платежей через неделю.", PERSON, "Взять на себя проверку платежей", "02-24T00:00"),
+            ("Алёна: Я свяжусь с Иваном через два дня.", PERSON, "Связаться с Иваном", "02-19T00:00"),
+            ("Иван Орлов протестирует ATL-42 до 12 марта 2031.", OTHER, "Протестировать ATL-42", "03-12T00:00"),
+            ("Иван Орлов will prepare the brief next Monday.", OTHER, "prepare the brief", "02-24T00:00"),
+            ("Алёна: I’ll send the draft tomorrow at 3 pm.", PERSON, "send the draft", "02-18T15:00"),
+            ("Алёна: I will send the draft by May 21.", PERSON, "send the draft", "05-21T00:00"),
+            ("Action item: Иван — проверить отчёт до 15.03", OTHER, "проверить отчёт", "03-15T00:00"),
+            ("Ответственная: @Алёна — проверить план в среду", PERSON, "проверить план", "02-19T00:00"),
+            ("- [ ] Проверить расчёты → Иван (срок: 2031-03-04)", OTHER, "Проверить расчёты", "03-04T00:00"),
+            ("## Следующие шаги\n- Иван: Сверить данные послезавтра", OTHER, "Сверить данные", "02-19T00:00"),
+        ]:
+            with self.subTest(phrase=phrase):
+                plan = self.parse_lines(phrase)
+                self.assertEqual((plan["status"], plan["reviewHints"]), ("preview", []))
+                action, = plan["actions"]
+                self.assertEqual((action["ownerId"], action["body"], action["dueAt"]),
+                                 (who, task, f"2031-{due}:00+00:00"))
+        self.assertFalse(self.writes)
+
+    def test_review_only_does_not_create_records(self):
+        for phrase in [
+            "Алёна: Я проверю отчёт, если успею.", "Алёна: Подготовлю отчёт? Не сейчас.",
+            "Иван: Проверю лог, наверное.", "Иван: Я не проверю лог.", "Иван: Возможно, проверю тесты.",
+            "Иван: Проверю лог при условии доступа.", "Иван: проверю лог, но пока не обещаю.",
+            "Иван: Я соберу метрики или подготовлю отчёт.", "Иван: Я уточню даты? Затем напишу ответ.",
+            "Иван: Я отправлю отчёт до понедельника или среды.", "Иван: Я сверю цифры до 31 февраля.",
+            "Иван: Я уточню сроки на днях.", "Алёна: Я отправлю отчёт → Иван",
+            "Алёна: Я проверю лог и Иван обновит каталог.", "Алёна: проверю сборку, Иван исправит ошибку",
+            "Алёна: Проверю лог. Иван обновит каталог.", "Алёна: I'll send the draft if approved.",
+            "Алёна: I will not send the draft.", "Алёна: I will send a draft and Ivan will review it.",
+            "Алёна: Проверит журнал.", "Иван проверю журнал.", "Завтра отправит отчёт.",
+            "Алёна: Проверю отчёт.\nИван: отмена", "Решили сохранить журнал.\nОтбой.",
+            "Решили ли мы согласовать проект?", "Решили: может, вернёмся завтра?",
+            "Решили: не менять настройки.", "Решили проблему с оплатой.", "We agreed to roll back if needed.",
+            "TODO: Иван: проверить лог?", "- [ ] Иван: не отправлять отчёт",
+            "Ответственный: Иван — возможно, согласовать ответ", "Иван: Проверю логи до конца недели.",
+        ]:
+            with self.subTest(phrase=phrase):
+                plan = self.parse_lines(phrase)
+                self.assertEqual(plan["status"], "preview")
+                hint, = plan["reviewHints"]
+                self.assertEqual((hint["line"], hint["text"]), (3, phrase.splitlines()[0]))
+                self.assertTrue(hint["reason"])
+                self.assertIn(phrase, plan["meeting"]["body"])
+                params = meeting.meeting_params(plan)
+                self.assertEqual(params["actions"], [])
+                self.assertFalse(params.get("decisions") or params.get("updates"))
+        self.assertFalse(self.writes)
+
+    def test_non_actions_and_completed_items_are_silent(self):
+        plan = self.parse_lines("Алёна: Я думаю, что тесты полезны.", "Иван вчера отправил отчёт.",
+                                "- [x] Иван: отправить отчёт", "Я видел её вчера.",
+                                "Пример в коде: `Иван обновит отчёт`",
+                                "~~~", "Иван: Я обновлю отчёт.", "~~~")
+        for key in ("actions", "decisions", "reviewHints"):
+            self.assertEqual(plan[key], [])
+        self.assertEqual(plan["meeting"]["participants"], [PERSON])
+
+    def test_unmarked_speech_ends_the_previous_section(self):
+        plan = self.analyze(source="Проект: Атлас\nУчастники:\nАлёна Соколова\n"
+                                   "Иван Орлов: Я разошлю протокол.\n## Решения\n- Ускорить загрузку.\n"
+                                   "Алёна: Приятно было пообщаться.\nНейтральное замечание.")
+        self.assertEqual(plan["status"], "preview")
+        self.assertEqual(plan["meeting"]["participants"], sorted([PERSON, OTHER]))
+        self.assertEqual([x["ownerId"] for x in plan["actions"]], [OTHER])
+        self.assertEqual([x["body"] for x in plan["decisions"]], ["Ускорить загрузку"])
+
+    def test_commitments_require_matching_person_and_not_a_recipient(self):
+        import meeting_speech as speech
+        for word, (person, task) in speech.FORMS.items():
+            with self.subTest(verb=word):
+                first = person == 1
+                valid = "Алёна: Я " if first else "Иван "
+                invalid = "Иван " if first else "Алёна: Я "
+                plan = self.parse_lines(valid + word + " документ.", invalid + word + " документ.")
+                action, = plan["actions"]
+                self.assertEqual((action["body"], action["ownerId"]), (task + " документ", PERSON if first else OTHER))
+                self.assertEqual([item["line"] for item in plan["reviewHints"]], [4])
+        self.assertEqual(self.parse_lines("Завтра отправлю протокол.")["actions"][0]["status"], "self")
+        plan = self.parse_lines("Алёна: Я отправлю отчёт.", "Проверю сборку завтра.")
+        self.assertEqual([a["ownerId"] for a in plan["actions"]], [PERSON])
+        self.assertEqual([a["line"] for a in plan["reviewHints"]], [4])
+
+    def test_project_in_negated_or_speculative_speech_requires_explicit_selection(self):
+        for phrase in ("Мы не обсуждали Атлас.", "Атлас?", "Возможно, это ATL-92.", "Участники: Атлас"):
+            plan = self.analyze(source="Участники: Алёна Соколова\n" + phrase)
+            self.assertIsNone(plan["project"])
+            self.assertIsNone(plan["fingerprint"])
+        self.assertEqual(self.parse_lines("Иван: Атлас?")["project"]["id"], PROJECT)
+        self.assertEqual(self.analyze(source="Участники: Алёна Соколова\nОбсудили Атлас.")["project"]["id"], PROJECT)
+
+    def test_numbered_speaker_is_not_the_importer(self):
+        for label in ["Спикер 1:", "Speaker 2 00:31", "Участник 3:"]:
+            plan = self.parse_lines(label, "Я проверю отчёт.")
+            self.assertEqual(plan["actions"], [])
+            self.assertEqual([x["line"] for x in plan["reviewHints"]], [4])
+        resolved = self.parse_lines("Спикер 1: Я проверю лог.", aliases={"Спикер 1": OTHER})
+        self.assertEqual([x.get("ownerId") for x in resolved["actions"]], [OTHER])
+
+    def test_decisions_and_explicit_date_bound_to_preview(self):
+        source = ("Алена: Согласовали выпуск в апреле.", "Приняли решение сохранить архив.",
+                  "We agreed to keep the reports.", "Иван: Я уточню сроки завтра.")
+        plan = self.parse_lines(*source)
+        self.assertEqual([i["body"] for i in plan["decisions"]],
+                         ["выпуск в апреле", "сохранить архив", "keep the reports"])
+        with self.assertRaises(meeting.ImportError):
+            self.parse_lines(*source, meetingDate="2031-03-03", fingerprint=plan["fingerprint"])
+        for bad in ["2031-02-29", "20310217", "2029-01-01T04:05", "", 0, None]:
+            with self.assertRaises(meeting.ImportError):
+                self.parse_lines(*source, meetingDate=bad)
+        self.assertFalse(self.writes)
+
+    def test_same_words_different_objects_do_not_offer_overwrite(self):
+        tick = "`"
+        for actual, other in [
+            ("макет для ATL-42", "макет для ATL-43"), ("расчёт налога 10%", "расчёт налога 20%"),
+            ("вариант красного баннера", "вариант синего баннера"),
+            ("[стенд](https://example.invalid/dev)", "[стенд](https://example.invalid/prod)"),
+            ("адрес https://example.invalid/DEV", "адрес https://example.invalid/dev"),
+            (f"параметр {tick}alpha{tick}", f"параметр {tick}beta{tick}"),
+            ("экспорт из А в Б", "экспорт из Б в А"),
+        ]:
+            with self.subTest(actual=actual):
+                self.records = [record(body="Проверить " + other), record(uid(7), body="Обновить " + actual)]
+                plan = self.parse_lines("Алёна: Проверю " + actual + " завтра")
+                self.assertEqual(len(plan["actions"]), 1)
+                self.assertEqual(plan["matches"], [])
+                self.assertEqual(plan["status"], "preview")
+                self.records.append(record(uid(8), body="Проверить " + actual))
+                matched = self.parse_lines("Алёна: Проверю " + actual + " завтра")
+                self.assertEqual([i["id"] for i in matched["matches"]], [uid(8)])
+
+
 if __name__ == "__main__":
     unittest.main()

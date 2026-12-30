@@ -2,7 +2,7 @@
 """Preview and explicitly apply a local Trace meeting import."""
 import argparse
 from contextlib import contextmanager
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timezone
 import hashlib
 from itertools import permutations
 import json
@@ -17,6 +17,9 @@ import time as clock
 import unicodedata
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from meeting_deadlines import extract_deadline
+import meeting_speech as speech
 
 MAX_BODY = 16 * 1024
 MAX_FRAME = 1 << 20
@@ -34,7 +37,8 @@ BULLET = re.compile(r"^(?:[-*+•]|\d+[.)])\s+")
 CHECKBOX = re.compile(r"^\[([ xX✓])\](?:\s+|$)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ATX = re.compile(r"^ {0,3}#{1,6}\s+(.+?)(?:\s+#+)?\s*$")
-PLAIN_HEADING = re.compile(rf"^(?:{WORD}\s?){{1,4}}:$")
+PLAIN_HEADING = re.compile(rf"^{WORD}(?:\s+{WORD}){{0,3}}\s*:$")
+ANONYMOUS_SPEAKER = re.compile(r"(?:спикер|говорящий|диктор|участник|speaker|participant)\s*#?\d{1,4}", re.I)
 ATTENDANCE_HINT = re.compile(r"^(?:на встрече (?:были|присутствовали)|встреча с|"
                              r"meeting with|present were|joined by)\b", re.I)
 DEADLINE = re.compile(r"\s+(?:\(\s*)?(?:due:?|deadline:?|срок:?|до)\s+(\d{4}-\d\d-\d\d"
@@ -114,14 +118,17 @@ def visible_text(line):
 
 def section_name(header, assisted=False):
     label = canonical(header.strip().strip("*_").strip())
-    if label in PEOPLE:
+    if label in PEOPLE or (assisted and label in {
+            "участники встречи", "на встрече были", "присутствовали на встрече", "attending", "in attendance"}):
         return "people"
-    if label in ACTIONS:
+    if label in ACTIONS or (assisted and label in {
+            "to-do", "договоренности", "план действий", "что сделать", "экшены", "follow-up",
+            "follow-ups", "follow ups", "задачи по итогам", "поручения по итогам"}):
         return "actions"
     if assisted:
         if label in {"тема", "темы", "фича", "фичи", "функция", "topic", "topics", "feature", "features"}:
             return "topics"
-        if label in {"решили", "решение", "решения", "принятые решения", "decision", "decisions", "decided"}:
+        if label in {"решили", "решение", "решения", "принятые решения", "decision", "decisions", "decided", "что решили", "итоговое решение", "agreed"}:
             return "decisions"
         if label in {"проект", "project"}:
             return "project"
@@ -132,7 +139,7 @@ def sections(source, *, assisted=False):
     """Yield source line number, section and text."""
     section = None
     fence = None
-    listed_people = False
+    has_section_rows = False
     for number, original in enumerate(source.split("\n"), 1):
         marker = FENCE.match(original)
         if fence:
@@ -146,14 +153,16 @@ def sections(source, *, assisted=False):
             continue
         line = original.strip()
         if not line:
-            if section == "people" and listed_people:
+            if assisted and section in {"decisions", "topics", "actions", "project"} and has_section_rows:
+                section = None
+            if section == "people" and has_section_rows:
                 section = None
             continue
         heading = ATX.match(original)
         if heading:
             label, sep, tail = heading[1].partition(":")
             section = section_name(label, assisted)
-            listed_people = False
+            has_section_rows = False
             if section and sep and tail.strip():
                 yield number, section, tail.strip()
                 section = None
@@ -176,17 +185,26 @@ def sections(source, *, assisted=False):
                 section = None
             else:
                 section = identified
-                listed_people = False
+                has_section_rows = False
             continue
         if not bullet and canonical(label) in DISCUSSION and separator:
             section = None
             if tail.strip():
                 yield number, section, tail.strip()
             continue
-        if not bullet and PLAIN_HEADING.fullmatch(line):
+        if assisted and section in {"people", "topics", "decisions", "project"} and (
+                separator and tail.lstrip("*").startswith(" ") or SPEECH_TIME.match(line) or
+                SPEECH_TIME_END.search(line) or speech.DECISION.match(line) or
+                (section == "people" and speech.action_signal(visible_text(line)))):
+            # An inline speaker starts a new turn even without a blank line after the list.
+            section = None
+        if not bullet and (PLAIN_HEADING.fullmatch(line) or
+                           assisted and separator and not tail and ANONYMOUS_SPEAKER.fullmatch(label)):
+            if assisted:
+                yield number, "heading", label
             section = None
             continue
-        listed_people |= section == "people"
+        has_section_rows |= section == "people" or (assisted and section is not None)
         yield number, section, line
 
 
@@ -301,7 +319,7 @@ def owner_syntax(text, directory):
     return "", text
 
 
-def planned_action(line, content, directory, zone, meeting_id, override):
+def planned_action(line, content, directory, zone, meeting_id, override, assignment=None):
     text = re.sub(r"^(?:TODO|ЗАДАЧА)\s*:\s*", "", content, flags=re.I)
     due = None
     problems = []
@@ -314,7 +332,7 @@ def planned_action(line, content, directory, zone, meeting_id, override):
         text = text[:deadline.start()]
     elif DUE_MARKER.search(text):
         problems.append("Срок должен быть в формате ISO 8601.")
-    owner, body = owner_syntax(text, directory)
+    owner, body = assignment or owner_syntax(text, directory)
     owner = plain_name(owner)
     body = body.strip()
     resolved, ids = directory.lookup(owner)
@@ -342,29 +360,17 @@ def planned_action(line, content, directory, zone, meeting_id, override):
 
 
 ISSUE_CODE = re.compile(r"(?<![\w-])([A-Z][A-Z0-9_]*)-\d+\b", re.I | re.ASCII)
-SPEECH_TIME = re.compile(r"^\[?\d{1,2}:\d\d(?::\d\d)?\]?\s+")
-SPOKEN_DUE = re.compile(
-    r"\s+(?:\(\s*)?(?:(?:до|к|срок:?|дедлайн:?|due:?|deadline:?)\s+)?"
-    r"(сегодня|завтра|today|tomorrow|\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|[+-]\d\d:\d\d)?)?)"
-    r"(?:\s+(?:в\s+|at\s+)?(\d\d?:\d\d))?\s*\)?[.!;]?$", re.I)
-PROMISES = {
-    form: infinitive for first, third, infinitive in (
-        ("подготовлю", "подготовит", "Подготовить"), ("сделаю", "сделает", "Сделать"),
-        ("отправлю", "отправит", "Отправить"), ("пришлю", "пришлёт", "Прислать"),
-        ("обновлю", "обновит", "Обновить"), ("проверю", "проверит", "Проверить"),
-        ("уточню", "уточнит", "Уточнить"), ("напишу", "напишет", "Написать"),
-        ("согласую", "согласует", "Согласовать"), ("исправлю", "исправит", "Исправить"),
-        ("соберу", "соберёт", "Собрать"), ("добавлю", "добавит", "Добавить"),
-        ("покажу", "покажет", "Показать"), ("выложу", "выложит", "Выложить"),
-        ("заведу", "заведёт", "Завести"), ("обсужу", "обсудит", "Обсудить"),
-    ) for form in (first, canonical(third))
-}
+SPEECH_TIME = re.compile(r"^[\[(]?\d{1,2}:\d\d(?::\d\d)?(?:[.,]\d{1,3})?[\])]?\s+")
+SPEECH_TIME_END = re.compile(r"\s+[\[(]?\d{1,2}:\d\d(?::\d\d)?[\])]?\s*$")
 
 
 def detect_project(projects, rows):
     """Use only visible text. An explicit project label takes precedence over passing references."""
     labels = [canonical(visible_text(text)).strip("«»\"*_. ") for _, kind, text in rows if kind == "project"]
-    text = "\n".join(canonical(visible_text(text)) for _, _, text in rows)
+    # Only non-speculative visible discussion can suggest a project. A matching participant
+    # name or a project explicitly ruled out in the conversation is not a project selection.
+    evidence = (visible_text(text) for _, kind, text in rows if kind not in {"people", "heading"})
+    text = "\n".join(canonical(line) for line in evidence if not speech.caution(line))
     found = {}
     for project in projects:
         if project.get("archivedAt"):
@@ -384,50 +390,41 @@ def detect_project(projects, rows):
     return None, "Проект не распознан. Выберите его в списке или укажите «Проект: название»."
 
 
-def normalize_deadline(text, today):
-    match = SPOKEN_DUE.search(text)
-    if not match:
-        return text
-    day, hour = match.groups()
-    if canonical(day) in {"сегодня", "завтра", "today", "tomorrow"}:
-        day = (today + timedelta(days=int(canonical(day) in {"завтра", "tomorrow"}))).isoformat()
-    if hour:
-        day += "T" + hour.zfill(5)
-    return text[:match.start()].rstrip(" ,") + " до " + day
+def speaker_turn(text, directory):
+    """Parse only a speaker marker at the beginning, never a name inside a sentence."""
+    label = re.match(r"^(.{1,160}?)(?::(?:\*\*)?\s+|\s+[—–-]\s+)(.+)$", text)
+    if not label:
+        return None, text
+    name = plain_name(SPEECH_TIME_END.sub("", label[1]))
+    rest = label[2].strip()
+    if ANONYMOUS_SPEAKER.fullmatch(name) or directory.lookup(name)[0] in {"matched", "ambiguous", "archived", "self"}:
+        return name, rest
+    if (directory.can_create(canonical(name), name)
+            and speech.is_first_person(speech.move_leading_date(rest))):
+        return name, rest
+    return None, text
 
 
-def spoken_action(text, speaker):
-    """Only direct promises create an owner. A mention in a report or question is not a promise."""
-    if text.endswith("?"):
-        return None
-    sentence = text.strip().rstrip(".;!")
-    match = re.match(r"^(?:(я|I)\s+)?(?:обязуюсь|беру на себя|will)\s+(.+)$", sentence, re.I)
-    if match:
-        return f"{speaker or match[1] or 'Я'}: {match[2]}"
-    words = sentence.split()
-    for pos, word in enumerate(words[:4]):
-        verb = PROMISES.get(canonical(word))
-        if not verb or pos + 1 == len(words):
-            continue
-        subject = " ".join(words[:pos])
-        if canonical(subject) in SELF or not subject:
-            if not (canonical(word).endswith(("ю", "у")) or subject):
-                return None
-            owner = speaker or "Я"
-        elif not all(re.fullmatch(WORD, part) and part[0].isupper() for part in words[:pos]):
-            return None
-        else:
-            owner = subject
-        return f"{owner}: {verb} {' '.join(words[pos + 1:])}"
-    return None
-
-
-def transcript(rows, directory, meeting_id, zone):
-    """Enrich just the app wizard. The CLI keeps its conservative structured-input contract."""
-    today = datetime.now(zone).date()
-    lines, topics, decisions = [], {}, {}
+def transcript(rows, directory, meeting_id, today, source):
+    """Assisted import never turns an uncertain line into a write to the action/decision lists."""
+    lines, topics, decisions, hints = [], {}, {}, []
     speakers = set()
+    assignments = {}
+    pending = None
+    original = source.split("\n")
+    previous_write = None
+
+    def known(name):
+        return directory.lookup(name)[0] in {"matched", "ambiguous", "archived"}
+
+    def attend(line, name):
+        if canonical(name) not in speakers:
+            lines.append((line, "people", name))
+            speakers.add(canonical(name))
+
     for line, section, content in rows:
+        prior, pending = pending, None
+        last, previous_write = previous_write, None
         text = SPEECH_TIME.sub("", content).strip()
         for issue in ISSUE_CODE.finditer(visible_text(text)):
             topics.setdefault(canonical(issue[0]), issue[0].upper())
@@ -436,44 +433,97 @@ def transcript(rows, directory, meeting_id, zone):
         if section == "people":
             lines.append((line, section, content))
             continue
-        speaker = None
-        label, colon, tail = text.partition(":")
-        label = plain_name(label)
-        if tail.startswith("**") and text.startswith("**"):
-            tail = tail[2:]
-        first_word = canonical(tail).partition(" ")[0]
-        first_person = (first_word in SELF or first_word == "обязуюсь" or
-                        first_word in PROMISES and first_word.endswith(("ю", "у")))
-        if colon and tail.strip() and section not in {"actions", "title"} and (
-                directory.lookup(label)[0] in {"matched", "ambiguous", "archived", "self"}
-                or (first_person and (re.fullmatch(WORD, label) or directory.can_create(canonical(label), label)))):
-            speaker = label
-            if canonical(label) not in speakers:
-                lines.append((line, "people", speaker))
-                speakers.add(canonical(label))
-            text = tail.strip()
-            section = None
-        decision = re.match(r"^(?:решили|приняли решение|decided)\b[,:]?\s+(?:что\s+)?(.+)$", text, re.I)
-        topic = re.match(r"^(?:обсудили|тема|фича|topic|feature)\b[,:]?\s+(.+)$", text, re.I)
-        if decision or section == "decisions":
-            body = (decision[1] if decision else text).strip().rstrip(".;")
-            if body:
-                decisions.setdefault(canonical(body), dict(id=stable_id("decision", meeting_id, line), body=body))
-        elif topic or section in {"topics", "title"}:
+        topic = speech.TOPIC.match(text)
+        if topic or section in {"topics", "title"}:
             body = (topic[1] if topic else text).strip().rstrip(".;")
             if body:
                 topics.setdefault(canonical(body), body)
-        else:
-            action = spoken_action(text, speaker)
-            if action or section == "actions" or re.match(r"^(?:TODO|ЗАДАЧА)\s*:", text, re.I):
-                lines.append((line, "actions", normalize_deadline(action or text, today)))
+            continue
+        explicit = section == "actions" or bool(speech.MARKER.match(text) or speech.OWNER.match(text))
+        speaker = None
+        if not explicit and section != "decisions":
+            header = plain_name(SPEECH_TIME_END.sub("", text))
+            if section == "heading" or (SPEECH_TIME_END.search(text) and (
+                    known(header) or ANONYMOUS_SPEAKER.fullmatch(header) or directory.can_create(canonical(header), header))):
+                # Even an unknown speaker must not silently become the person importing the notes.
+                pending = (line, header)
                 continue
+            speaker, text = speaker_turn(text, directory)
+            if not speaker and prior and line == prior[0] + 1:
+                speaker = prior[1]
+            if speaker and ANONYMOUS_SPEAKER.fullmatch(speaker) and not known(speaker):
+                if speech.action_signal(text) or speech.DECISION.match(text):
+                    hints.append(dict(line=line, text=original[line - 1],
+                                      reason=f"Укажите имя вместо «{speaker}» и проверьте реплику."))
+                continue
+            if speaker:
+                attend(line, speaker)
+        if last and last[0] == line - 1 and speech.RETRACTION.fullmatch(text):
+            number, key = last
+            if key is not None:
+                decisions.pop(key)
+            else:
+                assignments.pop(number, None)
+                lines = [row for row in lines if row[:2] != (number, "actions")]
+            hints.append(dict(line=number, text=original[number - 1],
+                              reason=f"В строке {line} возможная отмена договорённости."))
+            continue
+        explicit |= bool(speech.MARKER.match(text) or speech.OWNER.match(text))
+        text = speech.OWNER.sub("", speech.MARKER.sub("", text)).strip()
         lines.append((line, None, text))
-    return lines, list(topics.values()), list(decisions.values())
+        decision = speech.DECISION.match(text)
+        if decision or section == "decisions":
+            reason = speech.caution(visible_text(text))
+            body = (decision[1] if decision else text).strip().rstrip(".;!")
+            if not reason and speech.WEAK_DECISION.match(body):
+                reason = "Отличите итог обсуждения от решения по проекту."
+            if body and not reason:
+                key = canonical(body)
+                decisions.setdefault(key, dict(id=stable_id("decision", meeting_id, line), body=body))
+                previous_write = (line, key)
+                continue
+            reason = reason or "Уточните содержание решения."
+        else:
+            body, due, deadline_issue = extract_deadline(speech.move_date(text), today)
+            reason = speech.caution(visible_text(body))
+            body = body.rstrip(".;!")
+            promise = speech.promise(body, speaker, known)
+            if promise:
+                if ARROW.search(body):
+                    reason = "В обещании указан ещё один возможный исполнитель."
+                elif not speaker and speakers and canonical(promise[0]) in SELF:
+                    reason = "Укажите говорящего для этой реплики."
+                assignments[line] = promise
+            elif speaker and not explicit and speech.imperative(body):
+                # An imperative addressed to someone else is not a promise by the speaker.
+                reason = reason or "Уточните, кому поручено действие."
+            elif explicit:
+                owner, task = owner_syntax(body, directory)
+                if speaker and not owner and speech.imperative(task):
+                    assignments[line] = (speaker, task)
+                elif owner and speech.is_first_person(task):
+                    task = speech.promise(task, owner, known)
+                    if task:
+                        assignments[line] = task
+                    else:
+                        reason = reason or "Уточните действие исполнителя."
+                elif not speech.imperative(task):
+                    reason = reason or "Неясное поручение. Начните с глагола и укажите результат."
+            elif speech.action_signal(visible_text(body)):
+                reason = reason or "Уточните исполнителя и конкретное действие."
+            else:
+                continue
+            reason = reason or deadline_issue
+            if not reason:
+                previous_write = (line, None)
+                lines[-1] = (line, "actions", body + (" до " + due if due else ""))
+                continue
+        hints.append(dict(line=line, text=original[line - 1], reason=reason))
+    return lines, list(topics.values()), list(decisions.values()), hints, assignments
 
 
 def build_plan(source, source_id, profile, health, project, people, aliases, private, create, zone,
-               explicit_attendees=(), owner_overrides=None, *, assisted_rows=None):
+               explicit_attendees=(), owner_overrides=None, *, assisted_rows=None, meeting_date=None):
     workspace = health["workspace"]
     meeting_id = stable_id("meeting", workspace, source_id)
     existing_ids = {person["id"] for person in people}
@@ -481,10 +531,12 @@ def build_plan(source, source_id, profile, health, project, people, aliases, pri
     attendees, mentions, raw_actions, issues, terms = [], [], [], [], []
     proposed = {}
     participant_ids = set()
+    assignments = {}
     if assisted_rows is None:
         lines = list(sections(source))
     else:
-        lines, topics, decisions = transcript(assisted_rows, directory, meeting_id, zone)
+        lines, topics, decisions, hints, assignments = transcript(
+            assisted_rows, directory, meeting_id, meeting_date or datetime.now(zone).date(), source)
     for line, section, content in lines:
         if section == "people":
             for term in participants_list(content, directory):
@@ -513,7 +565,7 @@ def build_plan(source, source_id, profile, health, project, people, aliases, pri
     for line, section, content in lines:
         if section == "people":
             continue
-        if section == "actions" or re.match(r"^(?:TODO|ЗАДАЧА)\s*:", content, re.I):
+        if section == "actions" or (assisted_rows is None and re.match(r"^(?:TODO|ЗАДАЧА)\s*:", content, re.I)):
             raw_actions.append((line, content))
         for _, _, key, ids in directory.mentions(content):
             mentions.append(dict(line=line, name=key, candidates=ids,
@@ -521,7 +573,7 @@ def build_plan(source, source_id, profile, health, project, people, aliases, pri
     owner_overrides = owner_overrides or {}
     for line in owner_overrides.keys() - {number for number, _ in raw_actions}:
         issues.append(dict(line=line, message="Замена владельца указывает на строку без поручения."))
-    actions = [planned_action(line, content, directory, zone, meeting_id, owner_overrides.get(line))
+    actions = [planned_action(line, content, directory, zone, meeting_id, owner_overrides.get(line), assignments.get(line))
                for line, content in raw_actions]
     if assisted_rows is not None:
         unique = {}
@@ -558,7 +610,8 @@ def build_plan(source, source_id, profile, health, project, people, aliases, pri
                 people=[directory.people[key] for key in sorted(candidates)
                                              if key in directory.people])
     if assisted_rows is not None:
-        plan.update(topics=topics, decisions=decisions, matches=[], previous=[], updates=[])
+        plan.update(topics=topics, decisions=decisions, matches=[], previous=[], updates=[], reviewHints=hints,
+                    meetingDate=meeting_date.isoformat() if meeting_date else None)
     return plan
 
 
@@ -669,9 +722,15 @@ def checked_health(client, profile):
 
 
 
-def action_words(text):
-    words = re.findall(r"[\w-]+", canonical(visible_text(text)))
-    return {canonical(PROMISES.get(word, word)) for word in words if word not in {"я", "надо", "нужно", "и", "для"}}
+def action_signature(text):
+    """Preserve targets, direction and order, including case-sensitive URLs and inline code."""
+    parts = re.split(r"((?:https?://\S+)|(?:\]\([^)\n]+\))|(?:\x60+[^\n]*?\x60+))", text.strip())
+    normalized = [value if i % 2 else canonical(value) for i, value in enumerate(parts)]
+    start = re.sub(r"^(?:(?:я|надо|нужно|i will|i'll)\s+)+", "", normalized[0])
+    verb, _, rest = start.partition(" ")
+    normalized[0] = (canonical((speech.verb_form(verb) or (0, verb))[1]) + " " + rest).strip()
+    normalized[-1] = normalized[-1].rstrip(".;!")
+    return tuple(normalized)
 
 
 def iso_instant(value):
@@ -704,7 +763,8 @@ def compare_summary(client, plan, choices, project_issue=None):
     if issues:
         plan.update(status="blocked", fingerprint=None)
         return
-    basis = dict(version=2, base=plan["fingerprint"], choices=choices, params=params,
+    basis = dict(version=3, base=plan["fingerprint"], choices=choices, params=params,
+                 reviewHints=plan["reviewHints"], meetingDate=plan["meetingDate"],
                  previous=plan["previous"], matches=plan["matches"], topics=plan["topics"])
     plan["fingerprint"] = hashlib.sha256(encode(basis)).hexdigest()
 
@@ -714,7 +774,7 @@ def compare_actions(client, plan, scope, choices):
     actions = plan["actions"]
     for item in actions:
         if not item["problems"]:
-            candidates.setdefault(item.get("ownerId"), []).append((item, action_words(item["body"])))
+            candidates.setdefault(item.get("ownerId"), []).append((item, action_signature(item["body"])))
     matches = {item["line"]: {} for item in actions}
     for kind in ("action", "waiting") if candidates else ():
         params = dict(scope, kind=kind, status="open")
@@ -722,26 +782,26 @@ def compare_actions(client, plan, scope, choices):
             if (row["kind"] != kind or row.get("doneAt") or row.get("ownerId") not in candidates or
                     not all(row[key] == value for key, value in scope.items())):
                 continue
-            existing = action_words(row["body"])
+            existing = action_signature(row["body"])
             if not existing:
                 continue
             for action, proposed in candidates[row.get("ownerId")]:
-                similarity = len(existing & proposed) / len(existing | proposed)
-                if similarity < 0.6:
+                # Changing one digit, target, verb or direction can mean an entirely different task.
+                if existing != proposed:
                     continue
                 line = action["line"]
                 due = action.get("dueAt")
                 options = matches[line]
-                options[row["id"]] = similarity, dict(
+                options[row["id"]] = dict(
                     line=line, id=row["id"], body=row["body"][:200], dueAt=row.get("dueAt"),
                     revision=row["revision"], canUpdate=bool(due and iso_instant(due) != iso_instant(row.get("dueAt"))))
                 # Bound the wizard response even in projects with many identical tasks.
                 if len(options) > 5:
-                    del options[min(reversed(options), key=lambda key: options[key][0])]
+                    options.popitem()
     updated = set()
     for item in actions:
         line = item["line"]
-        options = {key: item for key, (_, item) in sorted(matches[line].items(), key=lambda pair: -pair[1][0])}
+        options = matches[line]
         choice = choices.get(str(line))
         plan["matches"].extend(options.values())
         if not choice and not options:

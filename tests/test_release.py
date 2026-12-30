@@ -94,7 +94,9 @@ class ReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(self.archive) as archive:
             entries = archive.namelist()
             self.assertCountEqual(entries, expected)
-            self.assertEqual(len(entries), 22)
+            self.assertEqual(len(entries), 24)
+            for module in ('meeting_import', 'meeting_speech', 'meeting_deadlines'):
+                self.assertIn(f'Trace.app/Contents/Resources/ImportKit/scripts/{module}.py', entries)
             self.assertIn('Trace.app/Contents/Resources/ImportKit/scripts/trace_backup.py', entries)
             self.assertEqual([name for name in entries if not name.startswith('Trace.app/')], ['README.md'])
             self.assertEqual(archive.read('README.md').decode('utf-8'), release.README)

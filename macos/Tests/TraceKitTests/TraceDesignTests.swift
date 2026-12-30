@@ -10,6 +10,9 @@ final class TraceDesignTests: XCTestCase {
         XCTAssertTrue(SmokeWindowCapture.shouldRetry(transient, attempt: 0))
         XCTAssertFalse(SmokeWindowCapture.shouldRetry(transient, attempt: SmokeWindowCapture.attempts - 1))
         XCTAssertFalse(SmokeWindowCapture.shouldRetry(denied, attempt: 0))
+        XCTAssertTrue(SmokeWindowCapture.canRenderLocally(transient))
+        XCTAssertFalse(SmokeWindowCapture.canRenderLocally(denied))
+        XCTAssertFalse(SmokeWindowCapture.canRenderLocally(NSError(domain: NSCocoaErrorDomain, code: -3811)))
         XCTAssertFalse(SmokeWindowCapture.shouldRetry(NSError(domain: NSCocoaErrorDomain, code: -3811), attempt: 0))
     }
     #endif

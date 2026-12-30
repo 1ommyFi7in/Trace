@@ -27,6 +27,7 @@ IMPORT_KIT = {
     'backend/migrations/verify_work_details.sql',
     'scripts/trace_backup.py',
     'scripts/db.py', 'scripts/automatic_backup.py', 'scripts/storage_migrations.py',
+    'scripts/meeting_deadlines.py', 'scripts/meeting_speech.py',
     'scripts/meeting_import.py', 'scripts/obsidian_import.py', 'scripts/obsidian_vault.py',
     'scripts/import.sql', 'scripts/app_import.py',
 }
