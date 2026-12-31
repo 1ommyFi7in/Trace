@@ -55,6 +55,7 @@ struct TraceMarkdownEditor: View {
             .frame(minHeight: minHeight)
         }
         .padding(4)
+        .traceAction()
         .traceEditor(focused: isFocused && !preview)
         .onChange(of: isFocused) { _, focused in focusChanged?(focused) }
     }
@@ -136,6 +137,7 @@ struct TraceMarkdownEditor: View {
                 .labelStyle(.iconOnly)
         }
         .fixedSize()
+        .traceMenuAction()
         .help("Форматирование Markdown")
     }
 

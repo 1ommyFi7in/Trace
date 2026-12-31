@@ -71,8 +71,14 @@ struct ReleaseSmokeHarness {
 
     private let root: URL
     private let fixture: Fixture
+    var offlineDirectory: URL? {
+        guard fixture.phase.hasPrefix("offline-") else { return nil }
+        return URL(fileURLWithPath: fixture.files, isDirectory: true).appending(path: "Offline")
+    }
+
     private var isProductScenario: Bool {
-        ["commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
+        offlineDirectory != nil ||
+        ["glass-navigation", "commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
     }
     private var isWorkspaceScenario: Bool {
         (isProductScenario || ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase))
@@ -163,9 +169,13 @@ struct ReleaseSmokeHarness {
             NSApplication.shared.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             window.setContentSize(NSSize(width: 1120, height: 740))
-            if fixture.phase == "patch20" {
+            if fixture.phase == "patch20" || fixture.phase == "offline-cache" {
                 _ = try await wait("patch20_no_database") { model.healthProblem?.code == "DB_UNAVAILABLE" ? true : nil }
                 try await press("overview-open-data", window: window)
+                if fixture.phase == "offline-cache" {
+                    try await see("Запустить локальную базу", in: window)
+                    try await capture(window, name: "launch-postgres")
+                }
                 try await press("Запустить локальную базу", window: window)
             }
             if fixture.phase == "schema-upgrade" {
@@ -183,6 +193,9 @@ struct ReleaseSmokeHarness {
                 }
             }
             let _ = try await wait("test_connection") {
+                if fixture.phase == "offline-edit" {
+                    return model.healthProblem?.code == "DB_UNAVAILABLE" ? true : nil
+                }
                 if case .connected = model.connection { return true }
                 return nil
             }
@@ -284,7 +297,11 @@ struct ReleaseSmokeHarness {
                 }
             } else if isWorkspaceScenario {
                 do {
-                    if fixture.phase == "apple-calendar" {
+                    if fixture.phase == "glass-navigation" {
+                        snapshot = try await glassNavigation(model: model, window: window)
+                    } else if offlineDirectory != nil {
+                        snapshot = try await offlineScenario(phase: fixture.phase, window: window)
+                    } else if fixture.phase == "apple-calendar" {
                         snapshot = try await appleCalendar(model: model, window: window)
                     } else if fixture.phase == "project-health" {
                         snapshot = try await projectHealth(model: model, window: window)

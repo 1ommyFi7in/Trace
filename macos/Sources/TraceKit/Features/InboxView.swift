@@ -387,7 +387,7 @@ struct InboxView: View {
     private var conversionActions: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) { conversionButtons }.fixedSize()
-            Menu("Преобразовать…") { conversionButtons }
+            Menu("Преобразовать…") { conversionButtons }.traceMenuAction()
         }
         .font(.system(size: 12, weight: .semibold))
         .disabled(inbox.busy || inbox.resources.busy)

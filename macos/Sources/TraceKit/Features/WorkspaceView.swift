@@ -41,6 +41,12 @@ public struct WorkspaceView: View {
                 }
         }
         .frame(minWidth: 680, minHeight: 380)
+        .sheet(isPresented: Binding(get: { model.offline.presented }, set: { model.offline.presented = $0 })) {
+            OfflineWorkspaceView(model: model)
+                .frame(minWidth: 650, idealWidth: 850, minHeight: 460, idealHeight: 570)
+                .onAppear { model.scheduleOfflineRefresh() }
+        }
+        .task { await model.monitorOffline() }
     }
 
     private var sidebarCountKey: OverviewModel.CountKey? {
@@ -87,6 +93,7 @@ public struct WorkspaceView: View {
                     // Resolve the selection here. A page captured by the outer
                     // geometry pass can outlive a sidebar click during startup.
                     detail
+                        .traceAction()
                         .id(model.section ?? .overview)
                         .frame(width: max(0, geometry.size.width - railWidth), height: geometry.size.height)
                         .clipped()
@@ -123,7 +130,8 @@ public struct WorkspaceView: View {
                 ToolbarItem(placement: .navigation) {
                     let section = model.section ?? .overview
                     HStack(spacing: TraceSpacing.inline) {
-                        if !condensed && (!showsMenu || !showsToggle) {
+                        // Leave room for the visible Menu button, even with the longest section title.
+                        if !compact && !condensed {
                             Text(section.groupTitle).foregroundStyle(TraceTheme.muted)
                             Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                         }
@@ -154,27 +162,27 @@ public struct WorkspaceView: View {
                 Button {
                     model.presentCommandPalette(shared: model.sharedSearchScope != nil)
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                        if !condensed { Text("⌘ K").font(.system(size: 12, weight: .semibold)) }
-                    }
-                    .smokeRenderedLabel("workspace-command-palette")
+                    toolbarLabel("⌘ K", symbol: "magnifyingglass", condensed: condensed)
+                        .smokeRenderedLabel("workspace-command-palette")
                 }
+                .modifier(TraceControlStyle(primary: false))
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
                 .disabled(!model.canNavigateWorkspace)
                 .help("Поиск по Trace (⇧⌘F) и команды (⌘K)")
                 .accessibilityLabel("Поиск по Trace")
                 .accessibilityHint("Поиск по разделам и командам")
                 .accessibilityIdentifier("workspace-command-palette")
             }
+            .traceStandaloneToolbarItem()
             ToolbarItem(placement: .primaryAction) {
                 Button(action: model.openQuickEntry) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                        if !condensed { Text("Создать").font(.system(size: 12, weight: .semibold)) }
-                    }
-                    .smokeRenderedLabel("toolbar-quick-entry")
+                    toolbarLabel("Создать", symbol: "plus", condensed: condensed)
+                        .smokeRenderedLabel("toolbar-quick-entry")
                 }
-                .traceAction(primary: true)
+                .modifier(TraceControlStyle(primary: true))
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
                 .disabled(model.importBusy || model.switchingDatabase)
                 .help("Новая запись (⌘N)")
                 .accessibilityLabel("Новая запись")
@@ -266,6 +274,17 @@ public struct WorkspaceView: View {
     private var customPathItem: ToolbarDefaultItemKind? {
         if #available(macOS 15, *) { return .title }
         return nil
+    }
+
+    private func toolbarLabel(_ title: String, symbol: String, condensed: Bool) -> some View {
+        HStack(spacing: TraceSpacing.inline) {
+            Image(systemName: symbol).frame(width: 16, height: 16)
+            if !condensed {
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, condensed ? 0 : 3)
+        .frame(minHeight: 23)
     }
 
     private func historyButton(_ title: String, symbol: String, shortcut: String, identifier: String,
@@ -521,9 +540,10 @@ struct WorkspaceConnectionRecovery: View {
             } else if model.healthProblem?.code == "DB_UNAVAILABLE" {
                 Text(model.isDevelopment
                      ? "Откройте Docker. В Терминале из папки проекта выполните task dev, чтобы запустить базу Trace Dev."
-                     : "Откройте Docker и дождитесь его запуска. В разделе «Импорт и экспорт» можно запустить локальную базу.")
+                     : "Дождитесь запуска Docker Desktop. Затем нажмите ⌘3 → «Запустить локальную базу». PostgreSQL настроит Trace.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !model.isDevelopment { DockerStartupLink() }
             }
             TraceChoiceRow {
                 Button("Импорт и экспорт", systemImage: WorkspaceSection.transfer.symbol) {
@@ -532,6 +552,9 @@ struct WorkspaceConnectionRecovery: View {
                 .traceAction(primary: !model.isDevelopment)
                 .accessibilityIdentifier(dataID)
                 .smokeRenderedLabel(dataID)
+                Button("Работать офлайн", systemImage: "internaldrive") { model.offline.presented = true }
+                    .traceAction()
+                    .smokeRenderedLabel("offline-open")
                 Button("Повторить подключение", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                     .traceAction(primary: model.isDevelopment)
                     .disabled(!model.canRefresh)

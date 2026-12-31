@@ -68,14 +68,17 @@ type State struct {
 	History  []string `json:"history"`
 }
 
+// ValidDatabaseID also constrains offline requests to the profile's database-name format.
+func ValidDatabaseID(name string) bool { return databaseID.MatchString(name) }
+
 func (p Profile) State() (State, error) {
 	var state State
 	data, err := readRegular(filepath.Join(p.Home, "active.json"), 1<<20)
-	if err != nil || json.Unmarshal(data, &state) != nil || !databaseID.MatchString(state.Database) || state.History == nil {
+	if err != nil || json.Unmarshal(data, &state) != nil || !ValidDatabaseID(state.Database) || state.History == nil {
 		return State{}, ErrPointer
 	}
 	for _, previous := range state.History {
-		if !databaseID.MatchString(previous) {
+		if !ValidDatabaseID(previous) {
 			return State{}, ErrPointer
 		}
 	}

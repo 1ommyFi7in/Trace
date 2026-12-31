@@ -472,7 +472,7 @@ struct PlannerView: View {
                 Label("Действия для «\(String(title.characters))»", systemImage: "ellipsis.circle")
                     .labelStyle(.iconOnly)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .traceMenuAction(indicator: false).fixedSize()
             .help("Действия с поручением")
             .smokeRenderedLabel("planner-actions:" + task.id.uuidString)
         }

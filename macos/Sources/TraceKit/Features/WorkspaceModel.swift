@@ -229,7 +229,11 @@ public final class WorkspaceModel {
     let transfer: TransferModel
     let overview: OverviewModel
     public let reminders: ReminderCoordinator
-    private(set) var entryChange = 0
+    let offline: OfflineWorkspace
+    private var offlineRefresh: Task<Void, Never>?
+    private(set) var entryChange = 0 {
+        didSet { scheduleOfflineRefresh() }
+    }
     #if DEBUG
     let developer: DeveloperModel
     #endif
@@ -262,6 +266,7 @@ public final class WorkspaceModel {
         didSet {
             navigationHistory.clear()
             updateSearchScope()
+            updateOfflineConnection()
         }
     }
 
@@ -280,9 +285,10 @@ public final class WorkspaceModel {
 
     public init(client: CoreClient, isDevelopment: Bool, preferences: UserDefaults?,
                 expectedProfile: String? = nil, reminderCenter: (any ReminderCenter)? = nil,
-                reminderNow: @escaping @MainActor () -> Date = { Date() }) {
+                offlineDirectory: URL? = nil, reminderNow: @escaping @MainActor () -> Date = { Date() }) {
         self.client = client
         self.expectedProfile = expectedProfile ?? (isDevelopment ? "dev" : "prod")
+        self.offline = OfflineWorkspace(profile: self.expectedProfile, directory: offlineDirectory)
         self.focus = FocusModel(client: client, preferences: preferences)
         self.planner = PlannerModel(client: client)
         self.isDevelopment = isDevelopment
@@ -309,8 +315,12 @@ public final class WorkspaceModel {
             .flatMap(TraceAppearance.init(rawValue:)) ?? .system
         self.controlAccent = preferences?.string(forKey: "trace.controlAccent")
             .flatMap(TraceControlAccent.init(rawValue:)) ?? .blue
-        inbox.onMutation = { [weak self] in self?.reminders.requestSync() }
-        focus.onMutation = { [weak self] in self?.reminders.requestSync() }
+        offline.onChange = { [weak self] in self?.scheduleOfflineRefresh() }
+        inbox.onMutation = { [weak self] in
+            self?.reminders.requestSync()
+            self?.scheduleOfflineRefresh()
+        }
+        focus.onMutation = inbox.onMutation
         focus.onTimeZoneChange = { [weak self] zone in
             self?.reminders.updateTimeZone(zone)
             self?.capture.setContext(scope: self?.sharedSearchScope, timeZone: zone.identifier)
@@ -319,7 +329,7 @@ public final class WorkspaceModel {
     }
 
     public var canRefresh: Bool {
-        !closing && !isChecking && !transfer.busy && !importBusy && !planner.saving && !inbox.batchBusy
+        !closing && !offline.isSyncing && !isChecking && !transfer.busy && !importBusy && !planner.saving && !inbox.batchBusy
     }
 
     public var isChecking: Bool {
@@ -390,6 +400,80 @@ public final class WorkspaceModel {
             if !closing { connection = .unavailable("Не удалось проверить подключение к хранилищу.") }
         }
         if case .unavailable = connection { reminders.setOffline(true) }
+        updateOfflineConnection()
+    }
+
+    private func updateOfflineConnection() {
+        guard !closing, offline.enabled else { return }
+        guard !switchingDatabase, case .connected(let health) = connection else {
+            offline.connect(nil)
+            return
+        }
+        offline.connect(Self.reminderScope(health))
+        scheduleOfflineRefresh()
+    }
+
+    func scheduleOfflineRefresh() {
+        guard offline.enabled, !closing, !offline.isPaused, !offline.isSyncing else { return }
+        offlineRefresh?.cancel()
+        offlineRefresh = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            await self?.exchangeOffline(explicit: false)
+        }
+    }
+
+    // Monitor PostgreSQL independently of Notification Center and of internet reachability.
+    func monitorOffline() async {
+        guard offline.enabled else { return }
+        var ticks = 0
+        while !Task.isCancelled && !closing {
+            do {
+                try await Task.sleep(for: .seconds(15))
+                guard workspaceIdle, !offline.isSyncing else { continue }
+                let health = try await client.reminderHealth()
+                guard workspaceIdle, !offline.isSyncing else { continue }
+                let scope = Self.reminderScope(health)
+                if scope != offline.connectedScope || health.connected != canExport {
+                    await refresh()
+                    continue
+                }
+                ticks += 1
+                if scope != nil && !offline.isPaused &&
+                    (offline.pendingCount > offline.conflictCount || offline.lastSync == nil ||
+                     offline.presented || ticks.isMultiple(of: 8)) {
+                    await exchangeOffline(explicit: false)
+                }
+            } catch CoreClientError.busy { continue }
+            catch is CancellationError { return }
+            catch { if canRefresh { await refresh() } }
+        }
+    }
+
+    func syncOffline() async {
+        guard workspaceIdle, !offline.isSyncing else { return }
+        if !offline.isConnected || !canExport { await refresh() }
+        await exchangeOffline(explicit: true)
+    }
+
+    func bindOffline(to scope: ReminderScope) async {
+        guard workspaceIdle, case .connected(let health) = connection,
+              scope == Self.reminderScope(health) else { return }
+        do { try offline.bind(to: scope) } catch { return }
+        await exchangeOffline(explicit: true)
+    }
+
+    private func exchangeOffline(explicit: Bool) async {
+        guard workspaceIdle, !offline.isSyncing, !inbox.busy,
+              case .connected(let health) = connection,
+              let scope = Self.reminderScope(health), scope == offline.connectedScope else { return }
+        if await offline.sync(client: client, explicit: explicit), !closing,
+           offline.connectedScope == scope {
+            entryChange += 1
+            sharedSearch.reset()
+            overview.reset()
+            reminders.requestSync()
+        }
+        if !offline.isConnected && canExport && canRefresh { await refresh() }
     }
 
     private func resetWorkspaceCaches(preserveDraft: Bool) {
@@ -561,7 +645,7 @@ public final class WorkspaceModel {
             && !handlingReminder && !capture.saving && !planner.saving && !inbox.batchBusy
     }
 
-    var canSwitchDatabase: Bool { workspaceIdle && !inbox.hasChanges }
+    var canSwitchDatabase: Bool { workspaceIdle && !offline.isSyncing && !inbox.hasChanges }
 
     func canPrepareMeeting(_ id: UUID) -> Bool {
         workspaceIdle && !inbox.busy && (!inbox.hasChanges || inbox.selection != id)
@@ -762,6 +846,8 @@ public final class WorkspaceModel {
 
     public func close() async {
         closing = true
+        offlineRefresh?.cancel()
+        offline.connect(nil)
         linkedEntryOrigin = nil
         navigationHistory.clear()
         planner.reset()

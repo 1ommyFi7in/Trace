@@ -172,6 +172,7 @@ struct TraceApp: App {
         let bundle = Bundle.main
         var environment: [String: String]?
         var preferences: UserDefaults?
+        var offlineDirectory: URL?
         var expectedProfile: String?
         #if DEBUG
         if args.contains(where: ["--ui-test", "--auto-check", "--quick-check", "--focus-check"].contains) {
@@ -204,6 +205,7 @@ struct TraceApp: App {
             exit(2)
         }
         self.harness = harness
+        offlineDirectory = harness.offlineDirectory
         expectedProfile = "test"
         environment = harness.environment
         let isDevelopment = false
@@ -213,6 +215,9 @@ struct TraceApp: App {
         let isDevelopment = false
         #endif
 
+        if preferences != nil {
+            offlineDirectory = URL.applicationSupportDirectory.appending(path: "Trace/Offline", directoryHint: .isDirectory)
+        }
         let client = CoreClient(
             executable: bundle.bundleURL.appendingPathComponent("Contents/Helpers/trace-core"),
             environment: environment
@@ -230,7 +235,7 @@ struct TraceApp: App {
         #endif
         _model = State(wrappedValue: WorkspaceModel(
             client: client, isDevelopment: isDevelopment, preferences: preferences, expectedProfile: expectedProfile,
-            reminderCenter: reminderCenter, reminderNow: reminderNow
+            reminderCenter: reminderCenter, offlineDirectory: offlineDirectory, reminderNow: reminderNow
         ))
     }
 

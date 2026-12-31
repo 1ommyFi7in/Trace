@@ -100,6 +100,9 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 	case "entries.parse":
 		result, err := s.parseEntry(ctx, request.Params)
 		return result, recordsProblem(err), false
+	case "offline.apply":
+		result, err := s.applyOffline(ctx, request.Params)
+		return result, recordsProblem(err), false
 	case "entries.create", "entries.list", "entries.get", "entries.update", "entries.complete", "entries.reopen", "entries.history", "entries.commitmentStats":
 		return s.entries(ctx, request)
 	case "backup.export", "backup.inspect", "backup.restore", "backup.rollback", "backup.auto":

@@ -6,7 +6,7 @@ import TraceKit
 extension ReleaseSmokeHarness {
     /// Compare sibling controls in window coordinates, including AppKit's toolbar.
     /// A hidden or clipped required target is an error even if SwiftUI laid it out.
-    private func glassFrames(_ markers: [String], in window: NSWindow, step: String) throws -> Int {
+    func glassFrames(_ markers: [String], in window: NSWindow, step: String) throws -> Int {
         let bounds = NSRect(origin: .zero, size: window.frame.size).insetBy(dx: -1, dy: -1)
         var frames: [(String, NSRect)] = []
         for marker in markers {

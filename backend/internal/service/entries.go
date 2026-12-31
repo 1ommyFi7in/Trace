@@ -160,6 +160,10 @@ func readPrivate(params fields) (bool, bool) {
 	return *value, true
 }
 
+func validEntryBody(body string) bool {
+	return body != "" && len(body) <= 16*1024 && !strings.ContainsRune(body, 0)
+}
+
 func applyPatch(input store.EntryFields, patch fields) (store.EntryFields, error) {
 	originalKind := input.Kind
 	wasPersonalGoal := input.Private && input.Kind == "goal"
@@ -205,7 +209,7 @@ func applyPatch(input store.EntryFields, patch fields) (store.EntryFields, error
 			return store.EntryFields{}, store.ErrEntryInvalid
 		}
 	}
-	if input.Body == "" || len(input.Body) > 16*1024 || strings.ContainsRune(input.Body, 0) ||
+	if !validEntryBody(input.Body) ||
 		!validKind(input.Kind) || (input.Kind == "waiting" && input.OwnerID == nil) ||
 		((input.Kind == "feedback" || input.Kind == "goal") && !input.Private) {
 		return store.EntryFields{}, store.ErrEntryInvalid

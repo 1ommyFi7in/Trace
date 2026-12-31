@@ -142,6 +142,7 @@ struct OverviewView: View {
                     Divider()
                     Button("Импортировать базу…") { model.presentDataAction(.importDatabase) }
                 }
+                .traceMenuAction()
                 .help("Импортировать саммари, заметки Obsidian или копию базы")
                 .accessibilityIdentifier("overview-import")
                 .smokeRenderedLabel("overview-import")

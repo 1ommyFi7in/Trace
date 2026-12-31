@@ -2,6 +2,19 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct DockerStartupLink: View {
+    var body: some View {
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.docker.docker") {
+            Button("Открыть Docker Desktop", systemImage: "arrow.up.forward.app") {
+                NSWorkspace.shared.open(app)
+            }
+            .traceAction()
+        } else if let url = URL(string: "https://docs.docker.com/desktop/setup/install/mac-install/") {
+            Link(destination: url) { Label("Установить Docker Desktop", systemImage: "arrow.up.right.square") }
+        }
+    }
+}
+
 struct BackupView: View {
     let model: WorkspaceModel
     @State private var confirmRestore = false
@@ -163,9 +176,10 @@ struct BackupView: View {
                 .smokeRenderedLabel(title)
                 Text(needsUpgrade
                      ? "Trace сохранит резервную копию и проверит обновлённую базу перед переключением. Предыдущая база останется доступна для отката."
-                     : "Для запуска нужны Docker с Compose и Python 3.9+. При первом запуске Trace создаст локальную базу.")
+                     : "Откройте Docker Desktop и дождитесь запуска движка. Нужен Python 3.9+. Trace сам загрузит PostgreSQL 17 и создаст базу. Файл Compose уже внутри приложения.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                DockerStartupLink()
             }
             .tracePanel()
         }
@@ -184,6 +198,12 @@ struct BackupView: View {
                            description: "Перенести заметки из папки Obsidian") { wizard = .obsidian }
             }
             .disabled(!model.canExport || !model.canSwitchDatabase)
+        }
+        panel("Офлайн", symbol: "internaldrive") {
+            dataAction("Офлайн-копия", symbol: "arrow.triangle.2.circlepath", id: "offline-transfer",
+                       description: "Общие записи на этом Mac и синхронизация с базой") {
+                model.offline.presented = true
+            }
         }
         panel("Экспорт и резервные копии", symbol: "externaldrive") {
             dataAction("Экспорт базы…", symbol: "square.and.arrow.up", id: "backup-export",

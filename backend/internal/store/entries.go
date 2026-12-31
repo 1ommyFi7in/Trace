@@ -313,7 +313,12 @@ func updateEntryTx(ctx context.Context, tx pgx.Tx, id string, expected int64, pr
 		return Entry{}, ErrEntryInvalid
 	}
 	if done != nil && (current.DoneAt != nil) == *done {
-		return current, nil
+		if edit == nil {
+			return current, nil
+		}
+		// A combined offline edit still changes the fields. Preserve the
+		// existing completion timestamp and its history when the state agrees.
+		done = nil
 	}
 	fields := current.EntryFields
 	if edit != nil {

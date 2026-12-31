@@ -190,7 +190,7 @@ private struct OneOnOneSources: View {
             }
             if rows.count > 4 {
                 Button(expanded ? "Свернуть" : "Ещё \(rows.count - 4)") { expanded.toggle() }
-                    .buttonStyle(.borderless)
+                    .traceAction()
             }
         }
         .tracePanel()

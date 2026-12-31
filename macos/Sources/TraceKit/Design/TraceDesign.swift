@@ -42,6 +42,8 @@ struct TraceControlStyle: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.traceControlTint) private var tint
     let primary: Bool
+    var menu = false
+    var indicator = true
     #if TRACE_RELEASE_SMOKE
     @Environment(\.traceSmokeAccessibility) private var smokeAccess
     #endif
@@ -57,7 +59,9 @@ struct TraceControlStyle: ViewModifier {
                                                  increasedContrast: contrast == .increased || accessibilityOverride)
         #if compiler(>=6.2)
         if #available(macOS 26, *), surface == .glass {
-            if primary { content.buttonStyle(.glassProminent).tint(tint) }
+            if menu {
+                content.menuStyle(.button).buttonStyle(TraceGlassMenuStyle(indicator: indicator))
+            } else if primary { content.buttonStyle(.glassProminent).tint(tint) }
             else { content.buttonStyle(.glass).tint(nil as Color?) }
         } else {
             standard(content)
@@ -72,6 +76,45 @@ struct TraceControlStyle: ViewModifier {
         else { content.buttonStyle(.bordered) }
     }
 }
+
+#if compiler(>=6.2)
+/// Native Menu draws a flat AppKit bezel even when given .glass. Style the button
+/// label so its padded area remains part of the keyboard- and pointer-operated menu.
+@available(macOS 26, *)
+private struct TraceGlassMenuStyle: ButtonStyle {
+    @Environment(\.controlSize) private var size
+    @Environment(\.isEnabled) private var enabled
+    let indicator: Bool
+
+    private var metrics: (height: CGFloat, inset: CGFloat, radius: CGFloat) {
+        switch size {
+        case .mini: (14, 8, 3)
+        case .small: (20, 10, 5)
+        case .large: (28, 16, 8)
+        case .extraLarge: (36, 18, 12)
+        default: (25, 14, 6)
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: metrics.radius)
+        HStack(spacing: TraceSpacing.inline) {
+            configuration.label.fixedSize()
+            if indicator {
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, indicator ? metrics.inset : TraceSpacing.inline)
+        .frame(minHeight: metrics.height)
+        .fixedSize()
+        .contentShape(shape)
+        .glassEffect(.regular.interactive(), in: shape)
+        .opacity(enabled ? 1 : 0.5)
+    }
+}
+#endif
 
 struct TraceDesignMonitor: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var transparency
@@ -97,6 +140,12 @@ extension View {
     func traceAction(primary: Bool = false) -> some View {
         modifier(TraceControlStyle(primary: primary))
             .buttonBorderShape(.roundedRectangle(radius: TraceRadius.control))
+    }
+
+    func traceMenuAction(indicator: Bool = true) -> some View {
+        modifier(TraceControlStyle(primary: false, menu: true, indicator: indicator))
+            .buttonBorderShape(.roundedRectangle(radius: TraceRadius.control))
+            .menuIndicator(indicator ? .automatic : .hidden)
     }
 
     func tracePage(padding: CGFloat = TraceSpacing.page) -> some View {
@@ -267,6 +316,7 @@ struct TraceRecordSplit<Records: View, Detail: View>: View {
     private var compactHeader: some View {
         HStack {
             Button("К списку", systemImage: "chevron.left", action: goBack)
+                .traceAction()
                 .focusable()
                 .focused($backFocused)
                 .help("Вернуться к списку (Esc)")

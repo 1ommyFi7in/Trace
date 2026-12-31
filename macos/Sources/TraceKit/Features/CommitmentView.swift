@@ -170,7 +170,7 @@ private struct CommitmentList: View {
                         model.side = .all
                         model.personID = nil
                     }
-                    .buttonStyle(.borderless)
+                    .traceAction()
                 }
             }
         }

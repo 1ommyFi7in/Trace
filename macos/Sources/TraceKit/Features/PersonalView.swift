@@ -182,6 +182,7 @@ private struct PersonalNotesView: View {
                     } label: {
                         Label("Добавить", systemImage: "plus")
                     }
+                    .traceMenuAction()
                     .disabled(model.busy)
                 }
             }

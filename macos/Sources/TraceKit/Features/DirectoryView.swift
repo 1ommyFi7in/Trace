@@ -78,7 +78,7 @@ struct DirectoryView: View {
         GeometryReader { geometry in
             let page = geometry.size.width >= pageWidth
             TraceRecordSplit(detailPresented: $detailPresented, hasDetail: model.selected != nil,
-                             accessibilityPrefix: "directory", onBack: requestSearchFocus, find: showSearch,
+                             accessibilityPrefix: "directory", onBack: requestSearchFocus,
                              onWidthClassChange: { wide = $0 }, pageLayoutWidth: pageWidth) {
                 records(page: page)
             } detail: {
@@ -88,6 +88,12 @@ struct DirectoryView: View {
             }
         }
         .traceSectionBackground()
+        .onKeyPress("f", phases: .down) { key in
+            guard key.modifiers == .command, !wide, detailPresented else { return .ignored }
+            detailPresented = false
+            requestSearchFocus()
+            return .handled
+        }
         .onChange(of: model.selected?.id, initial: true) { _, id in
             detailPresented = id != nil
         }
@@ -314,12 +320,16 @@ struct DirectoryView: View {
                     HStack(spacing: TraceSpacing.inline) {
                         if case .person(let person) = item, let startPersonMeeting, person.archivedAt == nil {
                             TraceChoiceRow {
-                                Button("Встреча 1:1…", systemImage: "person.2") { startPersonMeeting(person) }
-                                    .traceAction(primary: true)
-                                    .help("Общая встреча 1:1")
-                                    .smokeRenderedLabel("directory-person-meeting")
+                                Button("Встреча 1:1…", systemImage: "person.2") {
+                                    guard model.selected?.id == person.id, !model.cardBusy else { return }
+                                    startPersonMeeting(person)
+                                }
+                                .traceAction(primary: true)
+                                .help("Общая встреча 1:1")
+                                .smokeRenderedLabel("directory-person-meeting")
                                 if let preparePersonMeeting {
                                     Button("Подготовить 1:1", systemImage: "list.bullet.clipboard") {
+                                        guard model.selected?.id == person.id, !model.cardBusy else { return }
                                         preparePersonMeeting(person)
                                     }
                                     .traceAction()
@@ -347,15 +357,18 @@ struct DirectoryView: View {
                         if !item.archived {
                             Menu {
                                 Button("Переместить в архив", systemImage: "archivebox") { confirmArchive = true }
+                                    .disabled(model.busy)
                             } label: {
                                 if compact { Image(systemName: "ellipsis.circle") }
                                 else { Label("Действия", systemImage: "ellipsis.circle") }
                             }
+                            .traceMenuAction()
                             .help("Действия с карточкой")
                             .accessibilityLabel("Действия с карточкой")
+                            .smokeRenderedLabel("directory-actions")
                         }
                     }
-                    .disabled(model.busy)
+                    .disabled(model.kind == .people ? model.cardBusy : model.busy)
                     if !page { Divider() }
                     relatedControls
                     related(compact: compact, page: page)
@@ -375,11 +388,22 @@ struct DirectoryView: View {
 
     private var relatedControls: some View {
         HStack(spacing: TraceSpacing.inline) {
-            ViewThatFits(in: .horizontal) {
-                relatedPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
-                relatedPicker.pickerStyle(.menu)
-            }
-            if model.kind == .projects {
+            if model.kind == .people {
+                TraceChoiceRow {
+                    ForEach(model.tabs) { tab in
+                        let selected = model.tab == tab
+                        Button(tab.title) { Task { await model.changeTab(tab) } }
+                            .traceAction(primary: selected)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .smokeRenderedLabel("directory-tab-" + tab.rawValue)
+                    }
+                }
+                .disabled(model.busy)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    relatedPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                    relatedPicker.pickerStyle(.menu)
+                }
                 Spacer(minLength: 0)
                 Button("Подготовить…", systemImage: "doc.text") { model.prepareMaterials() }
                     .traceAction()
@@ -608,11 +632,6 @@ struct DirectoryView: View {
     }
 
     private func requestSearchFocus() { focusSearchOnAppear = true }
-
-    private func showSearch() {
-        detailPresented = false
-        requestSearchFocus()
-    }
 
     private func edit(_ item: DirectoryItem?) {
         model.prepareForm()

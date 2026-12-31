@@ -48,6 +48,7 @@ struct WorkspaceNavigation: View {
                     brand
                     Spacer()
                     Button("Закрыть", action: close)
+                        .traceAction()
                         .controlSize(.small)
                         .fixedSize()
                         .accessibilityIdentifier("workspace-menu-close")
@@ -161,21 +162,23 @@ struct WorkspaceNavigation: View {
     }
 
     private var search: some View {
-        let shape = RoundedRectangle(cornerRadius: TraceRadius.row, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: TraceRadius.navigation, style: .continuous)
         return Button {
             model.presentCommandPalette(shared: model.sharedSearchScope != nil)
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 0) {
                 Image(systemName: "magnifyingglass")
+                    .frame(width: 17)
+                    .padding(.trailing, TraceSpacing.inline)
                 Text("Поиск по Trace")
                     .lineLimit(1)
                     .layoutPriority(1)
-                Spacer(minLength: 0)
-                Text("⌘ K").font(.system(size: 11, weight: .medium))
+                Spacer(minLength: 4)
+                Text("⌘ K").font(.system(size: 11, weight: .medium)).fixedSize()
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(TraceTheme.muted)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, TraceSpacing.related)
             .frame(maxWidth: .infinity, minHeight: 32)
             .background(TraceTheme.paper, in: shape)
             .overlay {
@@ -200,22 +203,37 @@ struct WorkspaceNavigation: View {
         case .waiting, .checking: status = ("Проверка подключения", TraceTheme.muted)
         case .unavailable: status = ("База недоступна", TraceTheme.danger)
         }
+        let offline = model.offline
+        let label = offline.conflictCount > 0 ? "Конфликты · \(offline.conflictCount)" :
+            offline.pendingCount > 0 ? "К отправке · \(offline.pendingCount)" :
+            offline.isPaused ? "Офлайн · на паузе" : status.0
         return VStack(spacing: 0) {
             if !isMenu { Divider() }
             HStack(spacing: 6) {
-                Circle().fill(status.1).frame(width: 6, height: 6)
-                Text(status.0)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                    .layoutPriority(1)
-                    .accessibilityLabel(status.0)
-                if model.canExport && !isMenu {
-                    Image(systemName: "lock").foregroundStyle(TraceTheme.muted).accessibilityHidden(true)
+                Button {
+                    close?()
+                    model.offline.presented = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: offline.conflictCount > 0 ? "exclamationmark.triangle" :
+                              offline.isSyncing ? "arrow.triangle.2.circlepath" : "internaldrive")
+                        Text(label)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                            .layoutPriority(1)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .help("Офлайн-копия и синхронизация")
+                .accessibilityLabel("Офлайн-копия и синхронизация. " + label)
+                .smokeRenderedLabel("offline-sidebar")
                 Spacer(minLength: 0)
                 if let showSidebar {
                     Button("Показать боковую панель", systemImage: "sidebar.left", action: showSidebar)
                         .labelStyle(.iconOnly)
+                        .traceAction()
+                        .controlSize(.small)
                         .help("Показать боковую панель (⌃⌘S)")
                         .accessibilityIdentifier("workspace-menu-sidebar")
                         .smokeRenderedLabel("workspace-menu-sidebar")
@@ -238,6 +256,16 @@ struct WorkspaceNavigation: View {
         let marker = (isMenu ? "workspace-menu-" : "sidebar-") + section.rawValue
         let foreground = solid ? Color.white : (selected ? TraceTheme.accent : Color.primary)
         let count = section == .inbox ? model.overview.inboxCount : nil
+        let fill: Color
+        if solid {
+            fill = rail ? model.controlTint.opacity(0.15) : model.controlTint
+        } else if selected {
+            fill = TraceTheme.wash
+        } else if hoveredSection == section {
+            fill = Color.primary.opacity(contrast == .increased ? 0.12 : 0.07)
+        } else {
+            fill = isMenu || contrast == .increased ? TraceTheme.paper : .clear
+        }
         return Button {
             select(section)
         } label: {
@@ -266,27 +294,23 @@ struct WorkspaceNavigation: View {
             .padding(.horizontal, rail ? 0 : 8)
             .frame(maxWidth: .infinity, alignment: rail ? .center : .leading)
             .frame(height: height)
-            .background {
-                if solid {
-                    shape.fill(rail ? model.controlTint.opacity(0.15) : model.controlTint)
-                } else if selected {
-                    shape.fill(TraceTheme.wash)
-                } else if hoveredSection == section {
-                    shape.fill(Color.primary.opacity(contrast == .increased ? 0.12 : 0.07))
-                } else if isMenu || contrast == .increased {
-                    shape.fill(TraceTheme.paper)
-                }
-            }
             .overlay {
                 if focusedSection == section {
-                    shape.strokeBorder(solid ? Color.white : TraceTheme.accent, lineWidth: 2)
+                    shape.strokeBorder(solid && !rail ? Color.white : TraceTheme.accent, lineWidth: 2)
                 }
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NavigationRowStyle(shape: shape, fill: fill, selected: selected))
+        .transaction {
+            $0.animation = nil
+            $0.disablesAnimations = true
+        }
         .disabled(!model.canNavigateWorkspace)
-        .onHover { hoveredSection = $0 ? section : nil }
+        .onHover { inside in
+            if inside { hoveredSection = section }
+            else if hoveredSection == section { hoveredSection = nil }
+        }
         .focusable()
         .focusEffectDisabled()
         .focused($focusedSection, equals: section)
@@ -320,5 +344,18 @@ struct WorkspaceNavigation: View {
         }
         focusedSection = rows[index + offset]
         return .handled
+    }
+}
+
+// Keep a single background through press, hover and selection. The default
+// plain style fades its label back in after release, including the highlight.
+private struct NavigationRowStyle: ButtonStyle {
+    let shape: RoundedRectangle
+    let fill: Color
+    let selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed && !selected ? TraceTheme.wash : fill, in: shape)
     }
 }

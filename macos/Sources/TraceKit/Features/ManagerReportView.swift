@@ -164,7 +164,7 @@ struct ManagerReportView: View {
                     Button("Показать в Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([saved.url])
                     }
-                    .buttonStyle(.borderless)
+                    .traceAction()
                 }
             } else {
                 Text("Сохранение на Mac. Для Confluence создаётся файл XHTML.")

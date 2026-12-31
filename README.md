@@ -4,9 +4,9 @@
 
 Trace собирает встречи, задачи и заметки по проектам на вашем Mac. В «Обзоре» видны расписание на сегодня, просроченные дела и вопросы, по которым вы ждёте ответа.
 
-**Версия 3.0.0 · сборка 20** · [Инструкция по запуску](docs/QUICKSTART.md) · [Сборка из исходников](#сборка-из-исходников)
+**Версия 3.1.0 · сборка 21** · [Инструкция по запуску](docs/QUICKSTART.md) · [Сборка из исходников](#сборка-из-исходников)
 
-**[Релиз v3.0.0](https://github.com/1ommyFi7in/Trace/releases/tag/v3.0.0)** · [Скачать ZIP для Apple Silicon](https://github.com/1ommyFi7in/Trace/releases/download/v3.0.0/Trace-3.0.0-arm64.zip) · [SHA-256](https://github.com/1ommyFi7in/Trace/releases/download/v3.0.0/Trace-3.0.0-arm64.zip.sha256)
+**[Релиз v3.1.0](https://github.com/1ommyFi7in/Trace/releases/tag/v3.1.0)** · [Скачать ZIP для Apple Silicon](https://github.com/1ommyFi7in/Trace/releases/download/v3.1.0/Trace-3.1.0-arm64.zip) · [SHA-256](https://github.com/1ommyFi7in/Trace/releases/download/v3.1.0/Trace-3.1.0-arm64.zip.sha256)
 
 ## Первый запуск
 
@@ -14,10 +14,14 @@ Trace собирает встречи, задачи и заметки по пр�
 
 Нужны Mac с Apple Silicon, macOS 14 или новее, Python 3.9+ и локальный Docker с Compose v2. Приложение подписано ad hoc и не проходило нотариальную проверку Apple.
 
-1. Скачайте ZIP и файл SHA-256 в одну папку. В этой папке выполните `shasum -a 256 -c Trace-3.0.0-arm64.zip.sha256`. Продолжайте при результате `OK`.
-2. Запустите Docker Desktop, распакуйте ZIP и перенесите **Trace.app** в «Программы».
+1. Скачайте ZIP и файл SHA-256 в одну папку. В этой папке выполните `shasum -a 256 -c Trace-3.1.0-arm64.zip.sha256`. Продолжайте при результате `OK`.
+2. Установите и запустите [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/), дождитесь запуска движка. При необходимости установите [Python](https://www.python.org/downloads/macos/). Распакуйте ZIP и перенесите **Trace.app** в «Программы». Compose и миграции уже внутри приложения.
 3. Откройте Trace. Если нет подключения, нажмите **⌘3 → «Запустить локальную базу»**. При первом запуске Docker загрузит PostgreSQL 17.
 4. Нажмите **⌘N**, введите заметку и сохраните её через **⌘Return**. Запись появится во «Входящих».
+
+### Без подключения к базе
+
+Нажмите **«Работать офлайн»** или **⌘3 → «Офлайн-копия»**. Здесь можно найти общую запись, внести правки, создать задачу или заметку. После подключения к той же базе Trace объединит независимые изменения. Если правки пересеклись, выберите версию или сохраните обе. [Как устроена синхронизация](navigation.md#офлайн-копия).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/OverviewDark.png">

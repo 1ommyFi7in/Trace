@@ -93,6 +93,8 @@ final class DirectoryModel {
     private(set) var members: [TracePerson] = []
     private(set) var leadOptions: [TracePerson] = []
     private(set) var busy = false
+    private var loadingRelated = false
+    var cardBusy: Bool { busy && !loadingRelated }
     private(set) var error: String?
     private(set) var relatedError: String?
     private(set) var formError: String?
@@ -116,6 +118,7 @@ final class DirectoryModel {
         pendingNote = nil
         pendingCardID = nil
         busy = false
+        loadingRelated = false
         items = []
         selected = nil
         tab = tabs[0]
@@ -195,20 +198,28 @@ final class DirectoryModel {
     }
 
     func changeTab(_ tab: RelatedSection) async {
-        guard !busy, tabs.contains(tab) else { return }
-        let started = generation
+        guard !busy, selected != nil, tabs.contains(tab) else { return }
         self.tab = tab
         clearRelated()
-        busy = true
-        defer { if started == generation { busy = false } }
-        await loadRelated(append: false)
+        await updateRelated(append: false)
     }
 
     func loadMoreRelated() async {
-        guard !busy, relatedCursor != nil || memberCursor != nil else { return }
+        guard !busy, selected != nil, relatedCursor != nil || memberCursor != nil else { return }
+        await updateRelated(append: true)
+    }
+
+    private func updateRelated(append: Bool) async {
+        let started = generation
+        loadingRelated = true
         busy = true
-        defer { busy = false }
-        await loadRelated(append: true)
+        defer {
+            if started == generation {
+                busy = false
+                loadingRelated = false
+            }
+        }
+        await loadRelated(append: append)
     }
 
     func loadLeads(append: Bool = false) async {

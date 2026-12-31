@@ -276,6 +276,7 @@ struct TraceCommandPalette: View {
         } label: {
             Label(SharedSearchFilter.leading(in: search.query).label, systemImage: "line.3.horizontal.decrease")
         }
+        .traceMenuAction()
         .fixedSize()
         .help("Ограничить поиск по типу")
         .accessibilityIdentifier("search-type")
