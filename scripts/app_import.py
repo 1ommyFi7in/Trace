@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import re
 import sys
+import subprocess
 import tempfile
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -92,7 +93,7 @@ def isolated_compose(name):
 def check_request(data):
     check(isinstance(data, dict))
     kind = data['kind']
-    if kind == 'start':
+    if kind in ('start', 'peer'):
         check(set(data) == {'kind'})
         return
     common = {'kind', 'workspace', 'database'}
@@ -182,7 +183,33 @@ def summary(client, data, health):
     return dict(status=plan['status'], fingerprint=plan['fingerprint'], lines=lines, plan=plan)
 
 
-def vault(data, name):
+def native_cluster(name):
+    # The signed helper keeps this cluster running and owns its engine lock
+    # for the entire import. There is no Docker fallback for native data.
+    cluster = cluster_for(name)
+    cluster.home = cluster.home / 'Native'
+    cluster.active = cluster.home / 'active.json'
+    cluster.admin = cluster.home / 'admin.secret'
+    cluster.password = cluster.home / 'app.secret'
+    cluster.port = int(db.read_limited(cluster.home / 'port', 8))
+    check(1024 <= cluster.port <= 65535)
+    cluster.native_bin = CONTENTS / 'Resources/Postgres/bin'
+    return cluster
+
+
+def start_peer(name):
+    check(name == 'prod')
+    with obsidian.docker_context() as endpoint:
+        # Never create a profile or credentials when the engine is absent.
+        subprocess.run(['docker', '--host', endpoint, 'info', '--format', '{{.ServerVersion}}'],
+                       check=True, stdout=subprocess.DEVNULL, timeout=6)
+        peer = cluster_for(name)
+        peer.docker_host = endpoint
+        peer.up()
+    return dict(status='applied')
+
+
+def vault(data, name, *, native=False):
     argv = ['--profile', 'prod', '--vault=' + data['vault'], '--source-id=' + data['sourceId']]
     for key, option in [('tasks', '--include-tasks'), ('attachments', '--include-attachments'),
                         ('catalogs', '--create-catalogs')]:
@@ -190,7 +217,7 @@ def vault(data, name):
             argv.append(option)
     if 'fingerprint' in data:
         argv.extend(['--apply', data['fingerprint']])
-    result = obsidian.main(argv, cluster_factory=lambda _: cluster_for(name),
+    result = obsidian.main(argv, cluster_factory=lambda _: native_cluster(name) if native else cluster_for(name),
                            app_scope=(data['workspace'], data['database']))
     changes = result['changes']
     lines = ['Записи и вложения остаются личными.']
@@ -231,6 +258,11 @@ def run(data):
     if name == 'test':
         home = str(Path(os.environ['TRACE_TEST_HOME']).resolve(strict=True))
         env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home)
+    if kind == 'peer':
+        return start_peer(name)
+    native = name == 'prod' or os.environ.get('TRACE_TEST_NATIVE') == '1'
+    if native:
+        env = dict(env or os.environ, TRACE_IMPORT_SESSION='1')
     with meeting.helper(HELPER, env) as client:
         hello = client.request('hello')
         check(hello.get('profile') == name and hello.get('protocol') == 1,
@@ -244,13 +276,15 @@ def run(data):
                                                           for p in client.pages('projects.list')])
             elif kind == 'summary':
                 result = summary(client, data, health)
+            elif native and kind == 'obsidian':
+                result = vault(data, name, native=True)
     if kind == 'start':
         with isolated_compose(name), obsidian.docker_context():
             cluster_for(name).up()
         with meeting.helper(HELPER, env) as client:
             meeting.checked_health(client, name)
         return dict(status='applied')
-    if kind == 'obsidian':
+    if kind == 'obsidian' and not native:
         with isolated_compose(name):
             result = vault(data, name)
     return dict(result, workspace=health['workspace'], database=health['database'])
@@ -270,7 +304,7 @@ def main():
     except BlockingIOError:
         result = dict(status='error', message='База занята. Закройте другие экземпляры Trace и повторите.')
     except (Exception, SystemExit):
-        result = dict(status='error', message='Не удалось завершить операцию. Проверьте источник, профиль и локальный Docker. Перед повтором проверьте данные.')
+        result = dict(status='error', message='Не удалось завершить операцию. Проверьте источник, профиль и свободное место. Перед повтором проверьте данные.')
     print(json.dumps(result, ensure_ascii=False))
 
 

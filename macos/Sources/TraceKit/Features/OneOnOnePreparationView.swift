@@ -6,6 +6,7 @@ struct OneOnOnePreparation: Equatable {
 }
 
 struct OneOnOnePreparationView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let workspace: WorkspaceModel
     let preparation: OneOnOnePreparation
     let openEntry: (TraceEntry) -> Void
@@ -86,7 +87,7 @@ struct OneOnOnePreparationView: View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             Label("Что обсудить", systemImage: "bubble.left.and.bubble.right")
                 .font(.headline)
-                .foregroundStyle(TraceTheme.accent)
+                .foregroundStyle(controlInk)
                 .accessibilityAddTraits(.isHeader)
             ForEach(brief.suggestions.indices, id: \.self) { index in
                 Text(brief.suggestions[index])
@@ -145,6 +146,7 @@ struct OneOnOnePreparationView: View {
 }
 
 private struct OneOnOneSources: View {
+    @Environment(\.traceControlInk) private var controlInk
     let title: String
     let symbol: String
     let rows: [TraceEntry]
@@ -184,7 +186,7 @@ private struct OneOnOneSources: View {
                     .padding(TraceSpacing.inline)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+                .buttonStyle(OverviewHoverStyle(tint: controlInk))
                 .accessibilityHint("Открыть исходную запись")
                 .smokeRenderedLabel("brief-source:" + entry.id.uuidString)
             }

@@ -10,6 +10,7 @@ import signal
 import struct
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,12 +60,17 @@ def check_helper(app, root):
     require(not (local_profile / 'active.json').exists(), 'Helper создал указатель базы')
 
 
-def child_exited(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False
+def child_exited(pid, *, timeout=2):
+    # LaunchServices can report termination just before the OS reaps the PID.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.025)
 
 
 def check_png(path, *, min_size=(680, 410)):
@@ -87,7 +93,7 @@ def open_window(app, root, *, quick=False):
         pid_file = root / 'ui-pid'
         if pid_file.is_file():
             pid = int(pid_file.read_text())
-            if not child_exited(pid):
+            if not child_exited(pid, timeout=0):
                 os.kill(pid, signal.SIGTERM)
         raise
     result = json.loads((root / 'ui-result.json').read_text())

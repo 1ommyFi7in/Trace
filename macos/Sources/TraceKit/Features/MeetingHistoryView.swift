@@ -3,6 +3,7 @@ import SwiftUI
 // The general list has no participant filter. A personal agenda continues to
 // use meeting.agenda and never loads this view.
 struct MeetingHistoryView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let workspace: WorkspaceModel
     let scope: SharedSearchScope
     let openEntry: (TraceEntry) -> Void
@@ -176,7 +177,7 @@ struct MeetingHistoryView: View {
             .padding(.vertical, TraceSpacing.related)
             .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .accessibilityElement(children: .combine)
         .smokeRenderedLabel("meeting-history-entry:" + entry.id.uuidString)
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AppleCalendarView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let model: AppleCalendarModel
     @Environment(\.dismiss) private var dismiss
     @State private var choosingSource = false
@@ -119,7 +120,7 @@ struct AppleCalendarView: View {
                     model.select(source.id)
                 } label: {
                     HStack(spacing: TraceSpacing.related) {
-                        TraceGlyph(symbol: source.writable ? "calendar" : "lock", tint: TraceTheme.accent)
+                        TraceGlyph(symbol: source.writable ? "calendar" : "lock", tint: controlInk)
                         sourceTitle(source)
                         Image(systemName: source.id == model.selectedID ? "checkmark" : "chevron.right")
                             .foregroundStyle(TraceTheme.muted)
@@ -128,7 +129,7 @@ struct AppleCalendarView: View {
                     .padding(TraceSpacing.related)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+                .buttonStyle(OverviewHoverStyle(tint: controlInk))
                 .traceSurface()
                 .accessibilityHint("Загрузить встречи за месяц")
                 .smokeRenderedLabel("apple-source:" + source.id)
@@ -212,7 +213,7 @@ struct AppleCalendarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 Label(destination, systemImage: incoming ? "arrow.down.circle" : "arrow.up.circle")
-                    .font(.headline).foregroundStyle(TraceTheme.accent)
+                    .font(.headline).foregroundStyle(controlInk)
                     .accessibilityAddTraits(.isHeader)
                 if let previous = row.previous {
                     content(previous.title, start: previous.start, minutes: previous.minutes, heading: "Сейчас")

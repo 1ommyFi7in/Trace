@@ -16,6 +16,7 @@ extension MeetingDraft {
 }
 
 struct MeetingView: View {
+    @Environment(\.traceControlInk) private var controlInk
     @Bindable var model: MeetingModel
     var workspace: WorkspaceModel? = nil
     var destination: Binding<MeetingDestination?>? = nil
@@ -219,7 +220,7 @@ struct MeetingView: View {
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: TraceSpacing.inline) {
                                 Image(systemName: entry.doneAt == nil ? "doc.text" : "checkmark.circle")
-                                    .foregroundStyle(entry.doneAt == nil ? Color.accentColor : Color.green)
+                                    .foregroundStyle(entry.doneAt == nil ? controlInk : Color.green)
                                     .frame(width: TraceSpacing.iconRail)
                                     .accessibilityHidden(true)
                                 Text(TraceMarkdown.summary(entry.body)).lineLimit(2).smokeRenderedLabel(entry.body)
@@ -230,7 +231,7 @@ struct MeetingView: View {
                             .padding(.vertical, 7)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+                        .buttonStyle(OverviewHoverStyle(tint: controlInk))
                         if entry.id != model.groups[group]?.last?.id { Divider() }
                     }
                 }
@@ -588,18 +589,16 @@ private struct MeetingEditor: View {
     private func calendarOptions(_ date: Binding<Date>) -> some View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             dateAndTime(date)
-            Picker("Состав", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
-                automatic.editedFormat = true
-                draft.isProjectMeeting = project
-                draft.projectId = nil
-                invitedPerson = nil
-                participantsVisible = project
-            })) {
-                Text("1:1").tag(false)
-                Text("По проекту").tag(true)
+            LabeledContent("Состав") {
+                TraceSegments("Состав", selection: Binding(get: { draft.isProjectMeeting }, set: { project in
+                    automatic.editedFormat = true
+                    draft.isProjectMeeting = project
+                    draft.projectId = nil
+                    invitedPerson = nil
+                    participantsVisible = project
+                }), values: [false, true]) { $0 ? "По проекту" : "1:1" }
+                    .smokeRenderedLabel("meeting-kind")
             }
-            .pickerStyle(.segmented)
-            .smokeRenderedLabel("meeting-kind")
             if !draft.isProjectMeeting {
                 Picker("Собеседник", selection: Binding(get: { invitedPerson?.id }, set: { id in
                     automatic.editedFormat = true

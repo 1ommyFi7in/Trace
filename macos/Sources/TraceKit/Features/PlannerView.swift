@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PlannerView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let workspace: WorkspaceModel
     let openEntry: (EntryDestination) -> Void
     @State private var now = Date()
@@ -198,7 +199,7 @@ struct PlannerView: View {
                     Button { model.queue = .day(index) } label: {
                         Text(day.formatted(style.weekday(.abbreviated).day()).capitalized)
                             .font(.headline)
-                            .foregroundStyle(today ? TraceTheme.accent : Color.primary)
+                            .foregroundStyle(today ? controlInk : Color.primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
@@ -221,7 +222,7 @@ struct PlannerView: View {
 
     private func weekCard(_ task: PlannerTask, snapshot: PlannerSnapshot) -> some View {
         let overdue = task.due.map { $0 < now } ?? false
-        let color = overdue ? TraceTheme.danger : (task.entry.kind == "waiting" ? TraceTheme.ocean : TraceTheme.accent)
+        let color = overdue ? TraceTheme.danger : (task.entry.kind == "waiting" ? TraceTheme.ocean : controlInk)
         let title = TraceMarkdown.summary(task.entry.body)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
@@ -270,7 +271,7 @@ struct PlannerView: View {
                     VStack(spacing: 2) {
                         Text(day.formatted(style.weekday(.abbreviated).day()))
                             .font(.body.weight(.medium))
-                            .foregroundStyle(today ? TraceTheme.accent : Color.primary)
+                            .foregroundStyle(today ? controlInk : Color.primary)
                         Text("\(count)").font(.caption.monospacedDigit())
                             .foregroundStyle(count == 0 ? Color.secondary : Color.primary)
                             .smokeRenderedLabel("planner-day-count:\(index):\(count)")
@@ -518,7 +519,7 @@ struct PlannerView: View {
                         }
                         if let peak = groups.first?.estimate.minutes, peak > 0 {
                             ProgressView(value: Double(group.estimate.minutes), total: Double(peak))
-                                .tint(TraceTheme.accent)
+                                .tint(controlInk)
                         }
                         workloadTasks(group.tasks)
                     }
@@ -532,7 +533,7 @@ struct PlannerView: View {
     private func workloadCell(_ tasks: [PlannerTask], day: Date, index: Int, owner: String) -> some View {
         let overdue = tasks.contains { $0.due.map { $0 < now } ?? false }
         let estimate = PlannerEstimate(tasks)
-        let workloadColor = estimate.minutes >= 6 * 60 ? TraceTheme.warning : TraceTheme.accent
+        let workloadColor = estimate.minutes >= 6 * 60 ? TraceTheme.warning : controlInk
         let color = overdue ? TraceTheme.danger : workloadColor
         let label = owner + ", " + day.formatted(style.day().month(.wide)) + ", поручений — \(tasks.count)"
             + (tasks.isEmpty ? "" : ". " + estimate.label)

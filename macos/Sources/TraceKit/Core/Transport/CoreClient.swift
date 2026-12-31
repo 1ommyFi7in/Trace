@@ -40,7 +40,7 @@ public actor CoreClient {
     }
 
     public func health() async throws -> CoreHealth {
-        try await request("health", params: EmptyParams())
+        try await request("health", params: EmptyParams(), timeout: .seconds(45))
     }
 
     #if DEBUG || TRACE_RELEASE_SMOKE
@@ -59,7 +59,7 @@ public actor CoreClient {
     }
 
     func reminderHealth() async throws -> CoreHealth {
-        try await request("health", params: EmptyParams(), timeout: .seconds(5), progress: nil, backgroundRead: true)
+        try await request("health", params: EmptyParams(), timeout: .seconds(45), progress: nil, backgroundRead: true)
     }
 
     func overviewRequest<Params: Encodable & Sendable, Result: Decodable & Sendable>(

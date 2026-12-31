@@ -28,6 +28,7 @@ enum CalendarMonthState {
 }
 
 struct MeetingCalendarView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let model: WorkspaceModel
     let openEntry: (EntryDestination) -> Void
     let create: (Date) -> Void
@@ -349,16 +350,16 @@ struct MeetingCalendarView: View {
                     Text("\(count)").font(.caption.monospacedDigit())
                 }
             }
-            .foregroundStyle(today || active ? TraceTheme.accent : Color.primary)
+            .foregroundStyle(today || active ? controlInk : Color.primary)
             .padding(wide ? 10 : 3)
             .frame(maxWidth: .infinity, minHeight: wide ? (period == .week ? 166 : 68) : 36,
                    alignment: wide ? .topLeading : .center)
             .background(TraceTheme.paper, in: shape)
             .traceSelection(selected: active)
-            .overlay(shape.strokeBorder(today && !active ? TraceTheme.accent : TraceTheme.line))
+            .overlay(shape.strokeBorder(today && !active ? controlInk : TraceTheme.line))
             .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .focused($focusedDay, equals: day)
         .accessibilityLabel(format(day, "d MMMM yyyy"))
         .accessibilityValue(state.accessibilityValue(on: day, today: today))
@@ -433,7 +434,7 @@ struct MeetingCalendarView: View {
                 .font(.headline).lineLimit(4)
             if focusDate(item.at) != nil {
                 Label(item.timeLabel(zone: zone), systemImage: "clock")
-                    .font(.callout.weight(.semibold)).foregroundStyle(TraceTheme.accent)
+                    .font(.callout.weight(.semibold)).foregroundStyle(controlInk)
             }
             if let type = item.typeTitle {
                 Text(type).font(.callout).foregroundStyle(TraceTheme.muted)
@@ -477,7 +478,7 @@ struct MeetingCalendarView: View {
     }
 
     private func meetingRow(_ item: CalendarMeeting, compact: Bool, details: Bool) -> some View {
-        let color = item.completed ? TraceTheme.ocean : (item.scheduled ? TraceTheme.accent : TraceTheme.muted)
+        let color = item.completed ? TraceTheme.ocean : (item.scheduled ? controlInk : TraceTheme.muted)
         return Button {
             if details { highlightedMeeting = item.id }
             else { openEntry(EntryDestination(sharedID: item.id, completed: item.completed)) }
@@ -486,7 +487,7 @@ struct MeetingCalendarView: View {
                 Text(focusDate(item.at).map { format($0, "HH:mm") } ?? "")
                     .font(.body.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(TraceTheme.accent)
+                    .foregroundStyle(controlInk)
                     .frame(width: 44, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(TraceMarkdown.summary(item.title.isEmpty ? "Встреча" : item.title))
@@ -516,7 +517,7 @@ struct MeetingCalendarView: View {
             .padding(.vertical, 5)
             .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .accessibilityElement(children: .combine)
         .smokeRenderedLabel("calendar-entry:" + item.id.uuidString)
     }

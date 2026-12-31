@@ -20,6 +20,7 @@ struct WorkspaceSidebarLayout {
 }
 
 struct WorkspaceNavigation: View {
+    @Environment(\.traceControlInk) private var controlInk
     let model: WorkspaceModel
     let height: CGFloat
     var rail = false
@@ -206,13 +207,14 @@ struct WorkspaceNavigation: View {
         let offline = model.offline
         let label = offline.conflictCount > 0 ? "Конфликты · \(offline.conflictCount)" :
             offline.pendingCount > 0 ? "К отправке · \(offline.pendingCount)" :
-            offline.isPaused ? "Офлайн · на паузе" : status.0
+            offline.isPaused ? "Офлайн · на паузе" : model.replica?.title ?? status.0
         return VStack(spacing: 0) {
             if !isMenu { Divider() }
             HStack(spacing: 6) {
                 Button {
                     close?()
-                    model.offline.presented = true
+                    if model.showsLegacyJournal { model.offline.presented = true }
+                    else { model.section = .transfer }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: offline.conflictCount > 0 ? "exclamationmark.triangle" :
@@ -225,8 +227,8 @@ struct WorkspaceNavigation: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Офлайн-копия и синхронизация")
-                .accessibilityLabel("Офлайн-копия и синхронизация. " + label)
+                .help(model.replica?.detail ?? "Хранилище и синхронизация")
+                .accessibilityLabel("Хранилище и синхронизация. " + label)
                 .smokeRenderedLabel("offline-sidebar")
                 Spacer(minLength: 0)
                 if let showSidebar {
@@ -254,13 +256,13 @@ struct WorkspaceNavigation: View {
         let shape = RoundedRectangle(cornerRadius: isMenu ? TraceRadius.control : TraceRadius.navigation,
                                      style: .continuous)
         let marker = (isMenu ? "workspace-menu-" : "sidebar-") + section.rawValue
-        let foreground = solid ? Color.white : (selected ? TraceTheme.accent : Color.primary)
+        let foreground = solid ? Color.white : (selected ? controlInk : Color.primary)
         let count = section == .inbox ? model.overview.inboxCount : nil
         let fill: Color
         if solid {
             fill = rail ? model.controlTint.opacity(0.15) : model.controlTint
         } else if selected {
-            fill = TraceTheme.wash
+            fill = controlInk.opacity(0.16)
         } else if hoveredSection == section {
             fill = Color.primary.opacity(contrast == .increased ? 0.12 : 0.07)
         } else {
@@ -273,7 +275,7 @@ struct WorkspaceNavigation: View {
                 Image(systemName: section.symbol)
                     .font(.system(size: 14, weight: .medium))
                     .frame(width: 17)
-                    .foregroundStyle(selected && rail ? TraceTheme.accent : (selected ? foreground : TraceTheme.muted))
+                    .foregroundStyle(selected && rail ? controlInk : (selected ? foreground : TraceTheme.muted))
                     .accessibilityHidden(true)
                 if !rail {
                     Text(section.sidebarTitle)
@@ -296,7 +298,7 @@ struct WorkspaceNavigation: View {
             .frame(height: height)
             .overlay {
                 if focusedSection == section {
-                    shape.strokeBorder(solid && !rail ? Color.white : TraceTheme.accent, lineWidth: 2)
+                    shape.strokeBorder(solid && !rail ? Color.white : controlInk, lineWidth: 2)
                 }
             }
             .contentShape(Rectangle())
@@ -350,12 +352,13 @@ struct WorkspaceNavigation: View {
 // Keep a single background through press, hover and selection. The default
 // plain style fades its label back in after release, including the highlight.
 private struct NavigationRowStyle: ButtonStyle {
+    @Environment(\.traceControlInk) private var controlInk
     let shape: RoundedRectangle
     let fill: Color
     let selected: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(configuration.isPressed && !selected ? TraceTheme.wash : fill, in: shape)
+            .background(configuration.isPressed && !selected ? controlInk.opacity(0.16) : fill, in: shape)
     }
 }

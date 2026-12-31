@@ -8,8 +8,12 @@ extension ReleaseSmokeHarness {
     func planningTools(model: WorkspaceModel, window: NSWindow) async throws -> [String: String] {
         try await adaptiveAppearance(.light, model: model, window: window)
         try await exercisePortfolio(window, model: model)
+        let attempts = model.attempts
         try await exerciseBoard(window, model: model)
         try await exerciseAvailability(window)
+        guard model.attempts == attempts else {
+            throw ReleaseSmokeModel.Failure.check("unexpected_planner_reconnect")
+        }
         return ["portfolio": "risk+project", "request": "owner+selection+edit+copy",
                 "board": "wide+narrow+complete", "filters": "save+reset+apply+delete",
                 "calendar": "conflict+first-free+draft+cancel"]

@@ -230,6 +230,14 @@ public final class WorkspaceModel {
     let overview: OverviewModel
     public let reminders: ReminderCoordinator
     let offline: OfflineWorkspace
+    private(set) var replica: ReplicaStatus?
+    var nativeStorage: Bool { expectedProfile == "prod" || replica != nil }
+
+    // Only unfinished edits from older installations still need the old journal.
+    var hasLegacyEdits: Bool {
+        offline.pendingCount > 0 || offline.otherPendingCount > 0 || offline.storageError != nil
+    }
+    var showsLegacyJournal: Bool { nativeStorage ? hasLegacyEdits : offline.enabled }
     private var offlineRefresh: Task<Void, Never>?
     private(set) var entryChange = 0 {
         didSet { scheduleOfflineRefresh() }
@@ -375,6 +383,7 @@ public final class WorkspaceModel {
                     capture.databaseChanged()
                 }
                 lastKnownScope = scope
+                replica = health.sync
                 connection = .connected(health)
                 await client.finishWorkspaceRefresh()
                 reminders.setScope(Self.reminderScope(health))
@@ -404,17 +413,25 @@ public final class WorkspaceModel {
     }
 
     private func updateOfflineConnection() {
-        guard !closing, offline.enabled else { return }
+        guard !closing, showsLegacyJournal else { return }
         guard !switchingDatabase, case .connected(let health) = connection else {
             offline.connect(nil)
             return
         }
-        offline.connect(Self.reminderScope(health))
+        let scope = Self.reminderScope(health)
+        if let scope, let replica {
+            guard replica.state == "synced", let remote = replica.peerWorkspace, let db = replica.peerDatabase else {
+                offline.connect(nil)
+                return
+            }
+            offline.recover(from: ReminderScope(profile: health.profile, workspace: remote, database: db), into: scope)
+        }
+        offline.connect(scope)
         scheduleOfflineRefresh()
     }
 
     func scheduleOfflineRefresh() {
-        guard offline.enabled, !closing, !offline.isPaused, !offline.isSyncing else { return }
+        guard showsLegacyJournal, !closing, !offline.isPaused, !offline.isSyncing else { return }
         offlineRefresh?.cancel()
         offlineRefresh = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
@@ -424,16 +441,54 @@ public final class WorkspaceModel {
 
     // Monitor PostgreSQL independently of Notification Center and of internet reachability.
     func monitorOffline() async {
-        guard offline.enabled else { return }
+        // A direct connection without a journal has no replica to poll. Its
+        // empty journal scope is not a database change and must not dismiss sheets.
+        guard nativeStorage || offline.enabled else { return }
         var ticks = 0
         while !Task.isCancelled && !closing {
             do {
-                try await Task.sleep(for: .seconds(15))
+                try await Task.sleep(for: .seconds(nativeStorage ? 4 : 15))
                 guard workspaceIdle, !offline.isSyncing else { continue }
                 let health = try await client.reminderHealth()
                 guard workspaceIdle, !offline.isSyncing else { continue }
                 let scope = Self.reminderScope(health)
-                if scope != offline.connectedScope || health.connected != canExport {
+                if let sync = health.sync, case .connected(let previous) = connection,
+                   Self.reminderScope(previous) == scope {
+                    if replica?.generation != sync.generation {
+                        // Defer invalidation while editing. Never replace a draft with an incoming change.
+                        guard !inbox.busy, !inbox.hasChanges, !people.busy, !projects.busy else { continue }
+                        switch section {
+                        case .people: await people.refresh()
+                        case .projects: await projects.refresh()
+                        case .inbox: await inbox.refresh()
+                        case .focus: await focus.refresh()
+                        case .planner: await planner.refresh(scope: sharedSearchScope, preservingResult: true)
+                        case .meetings:
+                            await meetings.loadPeople()
+                            if meetings.person != nil { await meetings.load() }
+                        case .personal where personalOpen:
+                            await personal.loadPeople()
+                            await personal.load()
+                        case .quarter: await quarter.refresh()
+                        default: break
+                        }
+                        entryChange += 1
+                        sharedSearch.reset()
+                        reminders.requestSync()
+                    }
+                    if replica != sync {
+                        replica = sync
+                        updateOfflineConnection()
+                    }
+                    if !hasLegacyEdits || sync.state != "synced" { continue }
+                }
+                let activeScope: ReminderScope?
+                if case .connected(let current) = connection {
+                    activeScope = Self.reminderScope(current)
+                } else {
+                    activeScope = nil
+                }
+                if scope != activeScope || health.connected != canExport {
                     await refresh()
                     continue
                 }
@@ -466,7 +521,7 @@ public final class WorkspaceModel {
         guard workspaceIdle, !offline.isSyncing, !inbox.busy,
               case .connected(let health) = connection,
               let scope = Self.reminderScope(health), scope == offline.connectedScope else { return }
-        if await offline.sync(client: client, explicit: explicit), !closing,
+        if await offline.sync(client: client, explicit: explicit, journalOnly: nativeStorage), !closing,
            offline.connectedScope == scope {
             entryChange += 1
             sharedSearch.reset()

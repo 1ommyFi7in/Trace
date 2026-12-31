@@ -13,6 +13,7 @@ extension SharedSearchItem {
 }
 
 struct SharedSearchPreview: View {
+    @Environment(\.traceControlInk) private var controlInk
     let source: SharedSearchItem
     let selected: SharedSearchItem?
     let compact: Bool
@@ -34,7 +35,7 @@ struct SharedSearchPreview: View {
                 }
                 Label(item.typeLabel, systemImage: item.style.symbol)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(TraceTheme.accent)
+                    .foregroundStyle(controlInk)
                     .lineLimit(1)
                 Text(verbatim: item.preview?.text ?? item.title)
                     .font(compact ? .headline : .system(size: 21, weight: .semibold))

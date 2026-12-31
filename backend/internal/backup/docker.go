@@ -22,6 +22,7 @@ import (
 var containerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type Docker struct {
+	native     *config.Profile
 	executable string
 	host       string
 	container  string
@@ -29,6 +30,9 @@ type Docker struct {
 }
 
 func Discover(ctx context.Context, p config.Profile) (Docker, error) {
+	if p.NativeBin != "" {
+		return Docker{native: &p}, nil
+	}
 	if p.Project == "" {
 		return Docker{}, ErrDocker
 	}
@@ -122,7 +126,12 @@ func (d Docker) output(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func (d Docker) List(ctx context.Context, dump *os.File) error {
-	cmd := d.command(ctx, "exec", "-i", d.container, "pg_restore", "--list")
+	var cmd *exec.Cmd
+	if d.native != nil {
+		cmd = exec.CommandContext(ctx, filepath.Join(d.native.NativeBin, "pg_restore"), "--list")
+	} else {
+		cmd = d.command(ctx, "exec", "-i", d.container, "pg_restore", "--list")
+	}
 	cmd.Stdin = dump
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -153,6 +162,28 @@ func (d Docker) Restore(ctx context.Context, database string, dump *os.File) err
 func (d Docker) connected(ctx context.Context, stdin io.Reader, stdout io.Writer, utility ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p := d.native; p != nil {
+		password, err := p.Password()
+		if utility[0] == "psql" {
+			password, err = p.AdminPassword()
+		}
+		if err != nil {
+			return err
+		}
+		if utility[0] == "pg_dump" {
+			utility = append(utility, "--exclude-schema=trace_replica")
+		}
+		cmd := exec.CommandContext(ctx, filepath.Join(p.NativeBin, utility[0]), utility[1:]...)
+		cmd.Env = []string{"LC_ALL=C", "PGHOST=127.0.0.1", "PGPORT=" + strconv.Itoa(int(p.Port)), "PGPASSWORD=" + password, "PGCONNECT_TIMEOUT=4", "PGSSLMODE=disable"}
+		cmd.Stdin, cmd.Stdout = stdin, stdout
+		if err = cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrUtility
+		}
+		return nil
 	}
 	app := "trace-maint-" + randomID()
 	args := append([]string{"exec", "-i", "-e", "PGAPPNAME=" + app, "-e", "PGCONNECT_TIMEOUT=4", d.container}, utility...)

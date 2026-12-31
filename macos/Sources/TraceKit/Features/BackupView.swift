@@ -16,6 +16,7 @@ struct DockerStartupLink: View {
 }
 
 struct BackupView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let model: WorkspaceModel
     @State private var confirmRestore = false
     @State private var confirmRollback = false
@@ -163,7 +164,7 @@ struct BackupView: View {
     }
 
     @ViewBuilder private var sections: some View {
-        if !model.isDevelopment && (model.healthProblem?.code == "DB_UNAVAILABLE" || needsUpgrade) {
+        if !model.nativeStorage && !model.isDevelopment && (model.healthProblem?.code == "DB_UNAVAILABLE" || needsUpgrade) {
             VStack(alignment: .leading, spacing: TraceSpacing.inline) {
                 let title = needsUpgrade ? "Обновить базу" : "Запустить локальную базу"
                 Button(title, systemImage: needsUpgrade ? "arrow.up.circle" : "play.circle") {
@@ -199,10 +200,19 @@ struct BackupView: View {
             }
             .disabled(!model.canExport || !model.canSwitchDatabase)
         }
-        panel("Офлайн", symbol: "internaldrive") {
-            dataAction("Офлайн-копия", symbol: "arrow.triangle.2.circlepath", id: "offline-transfer",
-                       description: "Общие записи на этом Mac и синхронизация с базой") {
-                model.offline.presented = true
+        if let replica = model.replica {
+            panel(replica.title, symbol: "arrow.triangle.2.circlepath") {
+                Text(replica.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if model.showsLegacyJournal {
+            panel("Ранее сохранённые изменения", symbol: "internaldrive") {
+                dataAction("Просмотреть правки", symbol: "arrow.triangle.2.circlepath", id: "offline-transfer",
+                           description: "Проверить изменения из предыдущей версии Trace") {
+                    model.offline.presented = true
+                }
             }
         }
         panel("Экспорт и резервные копии", symbol: "externaldrive") {
@@ -382,7 +392,7 @@ struct BackupView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: symbol)
-                    .foregroundStyle(TraceTheme.accent)
+                    .foregroundStyle(controlInk)
                     .frame(width: 32, height: 28)
                     .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: TraceRadius.badge, style: .continuous))
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(TraceTheme.muted)
@@ -390,7 +400,7 @@ struct BackupView: View {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .help(description)
         .accessibilityLabel(title)
         .accessibilityHint(description)

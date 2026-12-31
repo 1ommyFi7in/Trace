@@ -9,7 +9,6 @@ import SwiftUI
 
 public struct WorkspaceView: View {
     @Bindable var model: WorkspaceModel
-    @Environment(\.colorScheme) private var colorScheme
     @State private var visibility: NavigationSplitViewVisibility = .all
     @State private var keepsSidebar = false
     @State private var sidebarReady = false
@@ -41,12 +40,13 @@ public struct WorkspaceView: View {
                 }
         }
         .frame(minWidth: 680, minHeight: 380)
+        .traceControlColors(for: model)
         .sheet(isPresented: Binding(get: { model.offline.presented }, set: { model.offline.presented = $0 })) {
             OfflineWorkspaceView(model: model)
                 .frame(minWidth: 650, idealWidth: 850, minHeight: 460, idealHeight: 570)
                 .onAppear { model.scheduleOfflineRefresh() }
         }
-        .task { await model.monitorOffline() }
+        .task(id: model.nativeStorage) { await model.monitorOffline() }
     }
 
     private var sidebarCountKey: OverviewModel.CountKey? {
@@ -117,8 +117,6 @@ public struct WorkspaceView: View {
         .task(id: sidebarCountKey) {
             if (model.section ?? .overview) != .overview { await model.overview.updateCount(sidebarCountKey) }
         }
-        .tint(colorScheme == .dark ? nil : model.controlTint)
-        .environment(\.traceControlTint, model.controlTint)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 historyButton("Назад", symbol: "chevron.left", shortcut: "⌘[", identifier: "workspace-back",
@@ -181,6 +179,7 @@ public struct WorkspaceView: View {
                         .smokeRenderedLabel("toolbar-quick-entry")
                 }
                 .modifier(TraceControlStyle(primary: true))
+                .environment(\.traceControlAccent, model.controlAccent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .disabled(model.importBusy || model.switchingDatabase)
@@ -215,7 +214,7 @@ public struct WorkspaceView: View {
                                                 menuPresented = false
                                                 toggleSidebar(hidden: true)
                                             })
-                            .environment(\.traceControlTint, model.controlTint)
+                            .traceControlColors(for: model)
                             .frame(width: 260, height: height)
                             .onExitCommand { menuPresented = false }
                     }
@@ -241,7 +240,7 @@ public struct WorkspaceView: View {
                     paletteDestination = SearchDestination(item: item, scope: scope)
                 }
             }
-            .tint(colorScheme == .dark ? nil : model.controlTint)
+            .traceControlColors(for: model)
         }
         .background {
             SharedSearchShortcut(model: model) {
@@ -537,7 +536,7 @@ struct WorkspaceConnectionRecovery: View {
                      : "В разделе «Импорт и экспорт» нажмите «Обновить базу».")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if model.healthProblem?.code == "DB_UNAVAILABLE" {
+            } else if !model.nativeStorage && model.healthProblem?.code == "DB_UNAVAILABLE" {
                 Text(model.isDevelopment
                      ? "Откройте Docker. В Терминале из папки проекта выполните task dev, чтобы запустить базу Trace Dev."
                      : "Дождитесь запуска Docker Desktop. Затем нажмите ⌘3 → «Запустить локальную базу». PostgreSQL настроит Trace.")
@@ -552,9 +551,13 @@ struct WorkspaceConnectionRecovery: View {
                 .traceAction(primary: !model.isDevelopment)
                 .accessibilityIdentifier(dataID)
                 .smokeRenderedLabel(dataID)
-                Button("Работать офлайн", systemImage: "internaldrive") { model.offline.presented = true }
+                if model.showsLegacyJournal {
+                    Button(model.nativeStorage ? "Ранее сохранённые правки" : "Работать офлайн", systemImage: "internaldrive") {
+                        model.offline.presented = true
+                    }
                     .traceAction()
                     .smokeRenderedLabel("offline-open")
+                }
                 Button("Повторить подключение", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                     .traceAction(primary: model.isDevelopment)
                     .disabled(!model.canRefresh)

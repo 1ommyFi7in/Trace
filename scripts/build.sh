@@ -35,6 +35,7 @@ if [[ ! -s "$icon_cache/Trace.icns" ]]; then
   mv -f "$stage/Trace.icns" "$icon_cache/Trace.icns"
 fi
 install -m 644 "$icon_cache/Trace.icns" "$contents/Resources/Trace.icns"
+python3 -B scripts/build_postgres.py "$contents/Resources/Postgres"
 python3 scripts/package_release.py --install-kit "$contents/Resources/ImportKit"
 go_args=(-tags "$go_tags" -mod=readonly -trimpath)
 if [[ "$mode" == release ]]; then

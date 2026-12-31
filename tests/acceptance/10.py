@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,12 +32,31 @@ IMPORT_KIT = {
     'scripts/meeting_import.py', 'scripts/obsidian_import.py', 'scripts/obsidian_vault.py',
     'scripts/import.sql', 'scripts/app_import.py',
 }
+PG_BINARIES = {
+    'bin/initdb', 'bin/postgres', 'bin/pg_ctl', 'bin/pg_dump', 'bin/pg_restore', 'bin/psql',
+    'bin/pg_isready', 'bin/createdb', 'bin/dropdb', 'lib/libpq.5.dylib',
+    'lib/postgresql/plpgsql.dylib', 'lib/postgresql/dict_snowball.dylib', 'lib/postgresql/pg_trgm.dylib',
+}
+PG_DATA = {
+    'postgres.bki', 'pg_hba.conf.sample', 'pg_ident.conf.sample', 'postgresql.conf.sample',
+    'snowball_create.sql', 'information_schema.sql', 'sql_features.txt', 'system_constraints.sql',
+    'system_functions.sql', 'system_views.sql', 'timezonesets/Default',
+    'extension/plpgsql.control', 'extension/plpgsql--1.0.sql', 'extension/pg_trgm.control',
+    'extension/pg_trgm--1.3.sql', 'extension/pg_trgm--1.3--1.4.sql',
+    'extension/pg_trgm--1.4--1.5.sql', 'extension/pg_trgm--1.5--1.6.sql',
+} | {f'tsearch_data/{word}.stop' for word in (
+    'danish', 'dutch', 'english', 'finnish', 'french', 'german', 'hungarian', 'italian',
+    'nepali', 'norwegian', 'portuguese', 'russian', 'spanish', 'swedish', 'turkish',
+)}
+PG_FILES = PG_BINARIES | {'COPYRIGHT'} | {f'share/postgresql/{name}' for name in PG_DATA}
 EXPECTED = {
     'README.md', 'Trace.app/Contents/Info.plist',
     'Trace.app/Contents/MacOS/Trace', 'Trace.app/Contents/Helpers/trace-core',
     'Trace.app/Contents/_CodeSignature/CodeResources',
     'Trace.app/Contents/Resources/Trace.icns',
-} | {f'Trace.app/Contents/Resources/ImportKit/{name}' for name in IMPORT_KIT}
+} | {f'Trace.app/Contents/Resources/ImportKit/{name}' for name in IMPORT_KIT} | {
+    f'Trace.app/Contents/Resources/Postgres/{name}' for name in PG_FILES
+}
 
 ui_support = runpy.run_path(str(ROOT / 'tests/acceptance/03.py'))
 require, exited, png = (ui_support[name] for name in ('require', 'child_exited', 'check_png'))
@@ -138,6 +158,13 @@ def unpack_release(root):
     subprocess.run(['/usr/bin/ditto', '-x', '-k', archive, kit], check=True, timeout=30)
     app = kit / 'Trace.app'
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=20)
+    pg = app / 'Contents/Resources/Postgres'
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', *(pg / name for name in PG_BINARIES)],
+                   check=True, timeout=20)
+    for binary in ('postgres', 'psql', 'pg_dump', 'pg_restore'):
+        version_out = subprocess.check_output([pg / 'bin' / binary, '--version'], text=True, timeout=10,
+                                              env={'PATH': SYSTEM_PATH, 'HOME': str(root)})
+        require('(PostgreSQL) 17.' in version_out, 'Встроенное хранилище требует PostgreSQL 17')
     check_release_version(app, archive, built_info)
     check_app_icon(app)
     for binary in ('Contents/MacOS/Trace', 'Contents/Helpers/trace-core'):
@@ -157,8 +184,10 @@ def launch_release(kit, root):
         profile.mkdir(parents=True)
         subprocess.run([probe, kit / 'Trace.app', home], cwd=kit, check=True, timeout=50,
                        env=dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=SYSTEM_PATH))
-        require({file.name for file in profile.iterdir()} == {'maintenance.lock'},
-                'Запуск release создал файлы профиля без bootstrap')
+        require({file.name for file in profile.iterdir()} == {'Native'}
+                and (profile / 'Native/active.json').is_file()
+                and not (profile / 'Native/pg17/postmaster.pid').exists(),
+                'Запуск без Docker должен создать только встроенную базу и завершить её процесс')
 
 
 @contextlib.contextmanager
@@ -187,6 +216,29 @@ def hold_dump_lock(db, cluster):
         require(process.returncode == 0, 'Не закрыт временный сеанс блокировки')
 
 
+def run_smoke_process(app, root, env, *, launch_wait=5):
+    command = [app / 'Contents/MacOS/Trace', '--release-check', root]
+    deadline = time.monotonic() + 105
+    with subprocess.Popen(command, env=env) as process:
+        try:
+            try:
+                process.wait(timeout=launch_wait)
+            except subprocess.TimeoutExpired:
+                # Direct exec preserves the isolated environment and the child's exit code.
+                # AppKit can finish launching without presenting the first SwiftUI scene.
+                # Send a reopen event only before the UI harness has started, never replay it.
+                if not (root / 'ui-pid').exists() and process.poll() is None:
+                    print('Requesting initial smoke window via LaunchServices', flush=True)
+                    subprocess.run(['/usr/bin/open', '-a', app], check=True, timeout=5)
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            process.kill()
+            raise
+        if (root / 'ui-pid').exists():
+            require(int((root / 'ui-pid').read_text()) == process.pid, 'UI запущен другим процессом')
+        return subprocess.CompletedProcess(command, process.returncode)
+
+
 def launch_smoke(app, cluster, files, phase, host, artifacts):
     with tempfile.TemporaryDirectory(prefix='trace-release-ui-') as temporary:
         root = Path(temporary).resolve()
@@ -199,8 +251,7 @@ def launch_smoke(app, cluster, files, phase, host, artifacts):
         )))
         env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=SYSTEM_PATH, DOCKER_HOST=host,
                    TMPDIR=str(root.parent))
-        command = [app / 'Contents/MacOS/Trace', '--release-check', root]
-        process = subprocess.run(command, env=env, timeout=105)
+        process = run_smoke_process(app, root, env)
         report = root / 'ui-result.json'
         if artifacts:
             target = artifacts / phase

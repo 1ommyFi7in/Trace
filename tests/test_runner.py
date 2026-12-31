@@ -3,7 +3,9 @@ import hashlib,json,os,subprocess,tempfile,shutil,unittest
 import base64
 import runpy
 from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 class Runner(unittest.TestCase):
     def test_prompt_scope_and_task_selector(self):
@@ -14,7 +16,7 @@ class Runner(unittest.TestCase):
             shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
             shutil.copytree(ROOT / 'tasks', repo / 'tasks')
             for default, override in [(None, None), ('next', None), ('02', None),
-                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35'))]:
+                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36'))]:
                 with self.subTest(default=default, override=override):
                     env = os.environ.copy()
                     env.pop('TASK', None)
@@ -127,6 +129,7 @@ exit 1
                 '33': ['acceptance 33'],
                 '34': ['acceptance 34'],
                 '35': ['acceptance 35'],
+                '36': ['acceptance 36'],
             }.items():
                 with self.subTest(task=task):
                     self.assertIn(f'CHECKED {task}', invoke('verify', f'TASK={task}'))
@@ -134,7 +137,7 @@ exit 1
                     commands.unlink()
                     self.assertFalse((repo / f'.agent/{task}.json').exists())
                     self.assertIn(f'CHECKED {task}-', invoke('status'))
-            invoke('verify', 'TASK=36', success=False)
+            invoke('verify', 'TASK=37', success=False)
             invoke('verify-release', 'TASK=05', success=False)
             self.assertFalse(commands.exists())
 
@@ -173,7 +176,7 @@ exit 1
             expected = [f'task {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
                                                     'test-swift', 'debug', 'release')]
             expected.append('build smoke')
-            for n in range(2, 36):
+            for n in range(2, 37):
                 option = {3: ' --quick-check', 5: ' --inbox-only'}.get(n, '')
                 if n >= 9 and n not in (14, 17):
                     option = ' --built'
@@ -193,8 +196,8 @@ exit 1
             self.assertIn('Начни с задачи 02.', invoke('prompt'))
             invoke('verify-release', success=False)
             self.assertEqual(before, {p: p.read_bytes() for p in (repo / '.agent').glob('*.json')})
-            (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/36-impeccable-workspace.md')
-            self.assertIn('Ожидались задачи 01–35', invoke('status', success=False))
+            (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/37-impeccable-workspace.md')
+            self.assertIn('Ожидались задачи 01–36', invoke('status', success=False))
 
 
 class SmokeRunner(unittest.TestCase):
@@ -223,6 +226,37 @@ exit 1
         self.report.write_text(json.dumps(report))
         cluster = SimpleNamespace(home=self.root, port=12345, project='trace_test_000000000001')
         self.launch(self.root, cluster, self.root, 'work-tools', 'unix:///dev/null', self.artifacts)
+
+    def test_missing_scene_requests_window_once_and_preserves_original_pid(self):
+        run = runpy.run_path(str(ROOT / 'tests/acceptance/10.py'))['run_smoke_process']
+        app = self.root / 'Contents/MacOS/Trace'
+        app.write_text('''#!/bin/bash
+set -eu
+echo $$ >> "$2/starts"
+for i in {1..100}; do
+    if test -f "$2/opened"; then echo $$ > "$2/ui-pid"; exit 0; fi
+    sleep 0.02
+done
+exit 2
+''')
+        with patch('subprocess.run', side_effect=lambda *a, **kw: (self.root / 'opened').touch()) as reopen:
+            run(self.root, self.root, dict(os.environ), launch_wait=0.1).check_returncode()
+            reopen.assert_called_once_with(['/usr/bin/open', '-a', self.root], check=True, timeout=5)
+        self.assertEqual((self.root / 'starts').read_text(), (self.root / 'ui-pid').read_text())
+        app.write_text('#!/bin/sh\necho $$ > "$2/ui-pid"\nsleep 0.4\nexit 3\n')
+        with patch('subprocess.run') as reopen:
+            self.assertEqual(run(self.root, self.root, dict(os.environ), launch_wait=0.2).returncode, 3)
+            reopen.assert_not_called()
+
+    def test_launchservices_exit_requires_process_to_disappear(self):
+        exited = runpy.run_path(str(ROOT / 'tests/acceptance/03.py'))['child_exited']
+        with subprocess.Popen(['/bin/sleep', '0.25']) as child:
+            reaper = Thread(target=child.wait)
+            reaper.start()
+            self.assertFalse(exited(child.pid, timeout=0.01))
+            self.assertTrue(exited(child.pid))
+            reaper.join()
+        self.assertFalse(exited(os.getpid(), timeout=0.05))
 
     def test_failed_smoke_preserves_report_and_image(self):
         with self.assertRaisesRegex(AssertionError, 'work-tools: synthetic_failure, код 1'):

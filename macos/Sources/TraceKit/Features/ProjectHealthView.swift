@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectHealthView: View {
+    @Environment(\.traceControlInk) private var controlInk
     let workspace: WorkspaceModel
     let session: ProjectPortfolioSession
     let back: () -> Void
@@ -118,18 +119,16 @@ struct ProjectHealthView: View {
 
     private func filters(_ reports: [ProjectHealth]) -> some View {
         let counts = Dictionary(grouping: reports, by: \.level).mapValues(\.count)
-        let levels = ["Критично", "Внимание", "Спокойно", "Нет данных"]
+        let levels = [""] + ["Критично", "Внимание", "Спокойно", "Нет данных"].filter { counts[$0] != nil }
+        let title: (String) -> String = { name in
+            name.isEmpty ? "Все · \(reports.count)" : "\(name) · \(counts[name, default: 0])"
+        }
         let picker = Picker("Состояние", selection: $level) {
-            Text("Все · \(reports.count)").tag("")
-            ForEach(levels, id: \.self) { name in
-                if let count = counts[name] {
-                    Text("\(name) · \(count)").tag(name)
-                }
-            }
+            ForEach(levels, id: \.self) { name in Text(title(name)).tag(name) }
         }
         .labelsHidden()
         return ViewThatFits(in: .horizontal) {
-            picker.pickerStyle(.segmented).fixedSize()
+            TraceSegments("Состояние", selection: $level, values: levels, title: title).fixedSize()
             picker.pickerStyle(.menu)
         }
         .onChange(of: level) { selectedID = nil }
@@ -161,7 +160,7 @@ struct ProjectHealthView: View {
                         .traceSelection(selected: active)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+                    .buttonStyle(OverviewHoverStyle(tint: controlInk))
                     .accessibilityAddTraits(active ? .isSelected : [])
                     .accessibilityHint("Показать причины оценки")
                     .smokeRenderedLabel("health-project:" + project.id.uuidString)
@@ -272,6 +271,7 @@ private struct HealthLevel: View {
 }
 
 private struct HealthSignalRow: View {
+    @Environment(\.traceControlInk) private var controlInk
     let signal: ProjectHealth.Signal
     let open: () -> Void
 
@@ -281,9 +281,9 @@ private struct HealthSignalRow: View {
         case "blocker": ("hand.raised.fill", TraceTheme.danger)
         case "postponed": ("arrow.clockwise", TraceTheme.warning)
         case "load": ("person.2", TraceTheme.warning)
-        case "dependency": ("link", TraceTheme.accent)
+        case "dependency": ("link", controlInk)
         case "stale": ("pause.circle", TraceTheme.warning)
-        case "decision": ("checkmark.seal", TraceTheme.accent)
+        case "decision": ("checkmark.seal", controlInk)
         default: ("flag", TraceTheme.warning)
         }
     }
@@ -302,14 +302,14 @@ private struct HealthSignalRow: View {
                         Image(systemName: "arrow.up.right.square")
                     }
                     .font(.callout.weight(.medium))
-                    .foregroundStyle(TraceTheme.accent)
+                    .foregroundStyle(controlInk)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(TraceSpacing.related)
             .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .traceSurface()
         .accessibilityHint("Открыть исходную запись")
         .smokeRenderedLabel("health-\(signal.kind):" + signal.source.id.uuidString)

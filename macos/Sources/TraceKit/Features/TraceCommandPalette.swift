@@ -73,6 +73,7 @@ struct TracePaletteOfferSelection {
 }
 
 struct TraceCommandPalette: View {
+    @Environment(\.traceControlInk) private var controlInk
     private enum Row: Hashable {
         case command(TracePaletteCommand)
         case result(SharedSearchItem)
@@ -167,13 +168,10 @@ struct TraceCommandPalette: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Picker("Режим поиска", selection: paletteMode) {
-                    ForEach(TracePaletteMode.allCases) { Text($0.title).tag($0) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .accessibilityIdentifier("palette-mode")
+                TraceSegments("Режим поиска", selection: paletteMode, values: TracePaletteMode.allCases,
+                              title: \.title)
+                    .fixedSize()
+                    .accessibilityIdentifier("palette-mode")
                 if shared { searchOptions }
                 Button("Закрыть", action: { dismiss() })
                     .traceAction()
@@ -183,7 +181,7 @@ struct TraceCommandPalette: View {
             .padding(.vertical, TraceSpacing.inline)
             HStack(spacing: TraceSpacing.inline) {
                 Image(systemName: shared ? "magnifyingglass" : "command")
-                    .foregroundStyle(shared ? TraceTheme.accent : TraceTheme.muted)
+                    .foregroundStyle(shared ? controlInk : TraceTheme.muted)
                     .accessibilityHidden(true)
                 PaletteSearchField(query: query, placeholder: shared ? "Запись, человек или проект" : "Раздел или действие",
                                    focusRequest: focusRequest, move: move, submit: submit, cancel: { dismiss() })
@@ -206,7 +204,7 @@ struct TraceCommandPalette: View {
             .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: TraceRadius.editor, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: TraceRadius.editor, style: .continuous)
-                    .strokeBorder(TraceTheme.accent)
+                    .strokeBorder(controlInk)
                     .allowsHitTesting(false)
             }
             .padding(.horizontal, Self.headerInset)
@@ -375,7 +373,7 @@ struct TraceCommandPalette: View {
                 if canOfferSharedSearch {
                     Button(action: searchCommandPhrase) {
                         TracePaletteRowAppearance(title: Text(Self.offerTitle), symbol: "magnifyingglass",
-                                                  tint: TraceTheme.accent, selected: offerSelection.isSelected)
+                                                  tint: controlInk, selected: offerSelection.isSelected)
                     }
                     .buttonStyle(.plain)
                     .fixedSize(horizontal: true, vertical: false)
@@ -404,7 +402,7 @@ struct TraceCommandPalette: View {
                     .foregroundStyle(TraceTheme.muted)
                 Text("тип:встреча \"запуск проекта\" -черновик")
                     .font(.system(.body, design: .monospaced))
-                    .foregroundStyle(TraceTheme.accent)
+                    .foregroundStyle(controlInk)
                     .textSelection(.enabled)
                 Text("Можно менять порядок слов и искать по словоформам на русском и английском.")
                     .font(.callout)
@@ -439,10 +437,10 @@ struct TraceCommandPalette: View {
                 .smokeRenderedLabel("shared-search-type:" + id + ":" + item.type.rawValue)
                 .smokeRenderedLabel(selected ? "shared-search-selected:" + id : "")
         case .more:
-            paletteRow(row, title: "Показать ещё", symbol: "ellipsis", tint: TraceTheme.accent, selected: selected)
+            paletteRow(row, title: "Показать ещё", symbol: "ellipsis", tint: controlInk, selected: selected)
                 .smokeRenderedLabel("shared-search-more")
         case .retry:
-            paletteRow(row, title: "Повторить поиск", symbol: "arrow.clockwise", tint: TraceTheme.accent,
+            paletteRow(row, title: "Повторить поиск", symbol: "arrow.clockwise", tint: controlInk,
                        context: search.items.isEmpty ? search.error : nil, selected: selected)
                 .smokeRenderedLabel("shared-search-retry")
         }
@@ -576,6 +574,7 @@ struct TraceCommandPalette: View {
 }
 
 struct TracePaletteRowAppearance: View {
+    @Environment(\.traceControlTint) private var selectionTint
     static let glyphSize: CGFloat = 28
 
     let title: Text
@@ -616,7 +615,7 @@ struct TracePaletteRowAppearance: View {
         .foregroundStyle(highlighted ? Color.white : .primary)
         .background {
             if highlighted {
-                RoundedRectangle(cornerRadius: TraceRadius.row).fill(TraceTheme.primary)
+                RoundedRectangle(cornerRadius: TraceRadius.row).fill(selectionTint)
             }
         }
         .traceSelection(selected: selected && !highlighted, hovered: hovered && !highlighted)

@@ -113,6 +113,9 @@ func ServeContext(ctx context.Context, in io.Reader, out io.Writer, handle Handl
 		}
 
 		timeout := 5 * time.Second
+		if next.request.Method == "health" {
+			timeout = 40 * time.Second
+		}
 		if maintenance {
 			timeout = 30 * time.Minute
 		}

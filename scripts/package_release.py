@@ -32,35 +32,56 @@ IMPORT_KIT = (
     'scripts/import.sql',
     'scripts/app_import.py',
 )
+# Keep the relocatable PostgreSQL tree explicit. Never copy a developer's
+# database, configuration, client credentials or other installed extensions.
+PG_PROGRAMS = ('initdb', 'postgres', 'pg_ctl', 'pg_dump', 'pg_restore', 'psql',
+               'pg_isready', 'createdb', 'dropdb')
+PG_BINARIES = tuple(f'bin/{name}' for name in PG_PROGRAMS) + (
+    'lib/libpq.5.dylib', 'lib/postgresql/plpgsql.dylib',
+    'lib/postgresql/dict_snowball.dylib', 'lib/postgresql/pg_trgm.dylib',
+)
+PG_DATA = (
+    'postgres.bki', 'pg_hba.conf.sample', 'pg_ident.conf.sample', 'postgresql.conf.sample',
+    'snowball_create.sql', 'information_schema.sql', 'sql_features.txt', 'system_constraints.sql',
+    'system_functions.sql', 'system_views.sql', 'timezonesets/Default',
+    'extension/plpgsql.control', 'extension/plpgsql--1.0.sql', 'extension/pg_trgm.control',
+    'extension/pg_trgm--1.3.sql', 'extension/pg_trgm--1.3--1.4.sql',
+    'extension/pg_trgm--1.4--1.5.sql', 'extension/pg_trgm--1.5--1.6.sql',
+) + tuple(f'tsearch_data/{word}.stop' for word in (
+    'danish', 'dutch', 'english', 'finnish', 'french', 'german', 'hungarian', 'italian',
+    'nepali', 'norwegian', 'portuguese', 'russian', 'spanish', 'swedish', 'turkish',
+))
+PG_FILES = PG_BINARIES + ('COPYRIGHT',) + tuple(f'share/postgresql/{name}' for name in PG_DATA)
 APP_FILES = (
     'Contents/Info.plist',
     'Contents/MacOS/Trace',
     'Contents/Helpers/trace-core',
     'Contents/Resources/Trace.icns',
     'Contents/_CodeSignature/CodeResources',
-) + tuple(f'Contents/Resources/ImportKit/{name}' for name in IMPORT_KIT)
+) + tuple(f'Contents/Resources/ImportKit/{name}' for name in IMPORT_KIT) + tuple(
+    f'Contents/Resources/Postgres/{name}' for name in PG_FILES
+)
 README = """# Установка Trace
 
 Нужны macOS 14 или новее и Mac той же архитектуры, что указана в имени ZIP.
-В архиве два объекта — Trace.app и эта инструкция. Compose, скрипты и миграции находятся внутри Trace.app.
-Для запуска базы установите [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/)
-в «Программы» и [Python 3.9+](https://www.python.org/downloads/macos/), если их ещё нет.
-Откройте Docker Desktop и дождитесь запуска движка. Нужен Compose v2 с поддержкой `up --wait`.
-При первом запуске база загрузит образ `postgres:17-bookworm` через интернет.
+Распакуйте ZIP, перенесите Trace.app в «Программы» и откройте его. Если обновляете Trace,
+сначала экспортируйте базу в прежней версии через ⌘3 и закройте её через ⌘Q.
+Приложение подписано ad hoc. Если macOS блокирует запуск, проверьте источник
+и следуйте правилам вашей организации.
 
-При обновлении сохраните копию через ⌘3 → «Экспорт базы…» и закройте прежний Trace через ⌘Q.
-Распакуйте ZIP, перенесите Trace.app в «Программы» и откройте его. Приложение подписано ad hoc.
-Если macOS блокирует запуск, проверьте источник и следуйте правилам вашей организации.
+## Можно работать без Docker
 
-В разделе «Импорт и экспорт» (⌘3) нажмите «Запустить локальную базу» и дождитесь подключения.
-Если Trace предлагает обновить базу, закройте другие окна приложения и нажмите «Обновить базу».
-Перед переходом на схему 3 Trace сохранит копию и оставит исходную базу в истории.
-Здесь же можно импортировать саммари встречи или папку Obsidian. Проверьте план перед записью.
+PostgreSQL 17 запускается из Trace.app. Обычные экраны, поиск, вложения, экспорт
+и восстановление доступны сразу. Основное хранилище находится в папке
+~/Library/Application Support/Trace/Native. Не удаляйте её при обновлении.
+Мастера импорта из Obsidian и саммари используют Python 3.9+.
 
-Если Docker недоступен, нажмите «Работать офлайн» или ⌘3 → «Офлайн-копия».
-Сохранённые в этой панели общие записи синхронизируются при подключении к исходной базе.
-Перед первым подключением потребуется подтверждение привязки. При расхождении выберите версию
-или сохраните отдельную копию. Личные записи в офлайн-копию не попадают.
+Если прежняя база находится в Docker, запустите Docker Desktop для первого переноса.
+Trace автоматически обменивается данными с локальной базой Docker, пока открыт.
+Для создания контейнера нужны Docker Compose v2 и Python 3.9+. Если образа ещё нет,
+Docker загрузит postgres:17-bookworm. Статус обмена виден внизу меню и по ⌘3.
+В обмен входят личные записи и вложения. При несовместимых правках сохранены обе
+версии. После восстановления другой базы обмен остановится до возврата к исходной.
 
 Для проверки нажмите ⌘N, введите заметку и сохраните её через ⌘Return.
 Чтобы переносить встречи, в «Календаре» нажмите «Apple Calendar» → «Подключить Apple Calendar».
@@ -73,8 +94,7 @@ README = """# Установка Trace
 Восстановление переключает базу без слияния. Для отката выберите нужную базу
 в разделе «Вернуть предыдущие данные».
 
-Для работы в Terminal используйте `python3 scripts/db.py --help` из корня исходников
-с тегом `vX.Y.Z`, где X.Y.Z — версия из имени ZIP.
+Для переноса всех локальных данных используйте экспорт из приложения. Команды db.py обслуживают только Docker.
 """
 
 

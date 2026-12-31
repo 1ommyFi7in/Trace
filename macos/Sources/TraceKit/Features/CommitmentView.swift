@@ -136,6 +136,7 @@ struct CommitmentView: View {
 }
 
 private struct CommitmentList: View {
+    @Environment(\.traceControlInk) private var controlInk
     let snapshot: CommitmentSnapshot
     @Bindable var model: CommitmentModel
 
@@ -193,7 +194,7 @@ private struct CommitmentList: View {
                         .padding(TraceSpacing.related)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+                    .buttonStyle(OverviewHoverStyle(tint: controlInk))
                     .accessibilityHint("Показать историю и изменить договорённость")
                     .smokeRenderedLabel("commitment-row:" + item.id.uuidString)
                 }
@@ -208,20 +209,14 @@ private struct CommitmentList: View {
     }
 
     private func statusPicker(open: Int, closed: Int) -> some View {
-        Picker("Состояние", selection: $model.status) {
-            Text("Открытые · \(open)").tag(InboxStatus.open)
-            Text("Завершённые · \(closed)").tag(InboxStatus.completed)
+        TraceSegments("Состояние", selection: $model.status, values: [.open, .completed]) {
+            $0 == .open ? "Открытые · \(open)" : "Завершённые · \(closed)"
         }
-        .labelsHidden()
-        .pickerStyle(.segmented)
     }
 
     private var sidePicker: some View {
-        Picker("Ответственная сторона", selection: $model.side) {
-            ForEach(CommitmentSide.allCases, id: \.self) { side in Text(side.rawValue).tag(side) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
+        TraceSegments("Ответственная сторона", selection: $model.side, values: CommitmentSide.allCases,
+                      title: \.rawValue)
     }
 }
 

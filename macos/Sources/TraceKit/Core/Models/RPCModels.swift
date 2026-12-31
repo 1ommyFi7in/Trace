@@ -15,7 +15,40 @@ public struct CoreHello: Decodable, Sendable {
     }
 }
 
+struct ReplicaStatus: Decodable, Sendable, Equatable {
+    let state: String
+    let generation: String
+    let conflicts: Int
+    let peerWorkspace: UUID?
+    let peerDatabase: String?
+
+    var title: String {
+        switch state {
+        case "detached": "Другая база"
+        case "error": "Ошибка синхронизации"
+        case "synced": conflicts == 0 ? "Синхронизация включена" : "Конфликты · \(conflicts)"
+        default: "Данные на этом Mac"
+        }
+    }
+
+    var detail: String {
+        switch state {
+        case "detached":
+            "Активная база изменилась. Для защиты данных обмен остановлен. Он возобновится после возврата к исходной базе."
+        case "error":
+            "Изменения сохранены на Mac. Проверьте версию и состояние базы Trace в Docker. Trace повторит попытку автоматически."
+        case "synced" where conflicts > 0:
+            "В обеих базах изменились одни и те же данные. Обе версии сохранены. Остальные изменения синхронизируются автоматически."
+        case "synced":
+            "Изменения на этом Mac и в локальной базе Docker синхронизируются автоматически, включая личные записи и вложения."
+        default:
+            "Работайте как обычно. Когда база Trace в Docker станет доступна, изменения синхронизируются автоматически. Для первого переноса прежних данных запустите Docker."
+        }
+    }
+}
+
 public struct CoreHealth: Decodable, Sendable {
+    let sync: ReplicaStatus?
     public let connected: Bool
     public let schema: Int?
     public let workspace: UUID?

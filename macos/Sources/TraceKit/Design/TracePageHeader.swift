@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TracePageHeader<Actions: View>: View {
+    @Environment(\.traceControlInk) private var controlInk
     let title: String
     let subtitle: String?
     let eyebrow: String?
@@ -43,7 +44,7 @@ struct TracePageHeader<Actions: View>: View {
                     .textCase(.uppercase)
                     .font(.system(size: 11, weight: .semibold))
                     .tracking(1.2)
-                    .foregroundStyle(TraceTheme.accent)
+                    .foregroundStyle(controlInk)
                     .smokeRenderedLabel(smokePrefix.map { $0 + "-date" })
             }
             Text(title)

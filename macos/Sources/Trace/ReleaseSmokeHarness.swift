@@ -78,7 +78,7 @@ struct ReleaseSmokeHarness {
 
     private var isProductScenario: Bool {
         offlineDirectory != nil ||
-        ["glass-navigation", "commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
+        ["glass-navigation", "control-accent", "commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
     }
     private var isWorkspaceScenario: Bool {
         (isProductScenario || ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase))
@@ -143,6 +143,7 @@ struct ReleaseSmokeHarness {
             "TRACE_TEST_PORT": String(fixture.port),
         ]
         if fixture.phase == "docker" { environment["TRACE_TEST_DOCKER_UNAVAILABLE"] = "1" }
+        if fixture.phase == "control-accent" { environment["TRACE_TEST_NATIVE"] = "1" }
         self.environment = environment
         self.root = root
         self.fixture = fixture
@@ -299,6 +300,8 @@ struct ReleaseSmokeHarness {
                 do {
                     if fixture.phase == "glass-navigation" {
                         snapshot = try await glassNavigation(model: model, window: window)
+                    } else if fixture.phase == "control-accent" {
+                        snapshot = try await controlAccent(model: model, window: window, directory: root)
                     } else if offlineDirectory != nil {
                         snapshot = try await offlineScenario(phase: fixture.phase, window: window)
                     } else if fixture.phase == "apple-calendar" {
@@ -1579,6 +1582,7 @@ struct ReleaseSmokeHarness {
     private func captureOwnWindow(_ window: NSWindow, name: String) async throws -> CGImage {
         // A newly presented or resized sheet may not yet be available to ScreenCaptureKit.
         // Retry only the read, never the clicks or writes leading up to it.
+        let started = ContinuousClock.now
         for attempt in 0..<SmokeWindowCapture.attempts {
             try Task.checkCancellation()
             do {
@@ -1588,7 +1592,7 @@ struct ReleaseSmokeHarness {
             } catch {
                 let issue = error as NSError
                 let step = "capture_\(name)_\(issue.domain)_\(issue.code)"
-                guard SmokeWindowCapture.shouldRetry(issue, attempt: attempt) else {
+                guard SmokeWindowCapture.shouldRetry(issue, attempt: attempt, elapsed: started.duration(to: .now)) else {
                     guard SmokeWindowCapture.canRenderLocally(issue) else {
                         throw ReleaseSmokeModel.Failure.check(step)
                     }
@@ -1596,7 +1600,7 @@ struct ReleaseSmokeHarness {
                     return try renderOwnedWindows(window, name: name)
                 }
                 FileHandle.standardError.write(Data((step + "\n").utf8))
-                try await Task.sleep(for: .milliseconds(350 * (1 << attempt)))
+                try await Task.sleep(for: .milliseconds(350))
             }
         }
         throw ReleaseSmokeModel.Failure.check("capture_" + name)
@@ -2680,16 +2684,15 @@ extension ReleaseSmokeHarness {
     }
 
     func dismissAdaptiveSheet(_ window: NSWindow, content: String, cancel: String) async throws {
-        let sheet = try await wait("adaptive_action_opens_sheet:" + content) { window.attachedSheet }
+        let sheet = try await planningSheet(window, first: content)
         try await checkRendered(sheet, step: "adaptive_action_sheet_content:" + content, label: content)
         if visibleLabel(cancel, window: sheet) != nil {
-            try await press(cancel, window: sheet)
+            try await planningClick(cancel, window: sheet)
         } else {
+            try await waitForPlanningKey(sheet, step: "adaptive_escape_key:" + content)
             try key("\u{1b}", code: 53, window: sheet)
         }
-        _ = try await wait("adaptive_sheet_dismissed:" + content) {
-            window.attachedSheet == nil && window.isKeyWindow ? true : nil
-        }
+        try await planningDismissed(window, step: "adaptive_sheet_dismissed:" + content)
     }
 
     func visibleInboxSearch(_ window: NSWindow) -> NSTextField? {

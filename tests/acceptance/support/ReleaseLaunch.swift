@@ -51,7 +51,7 @@ struct ReleaseLaunch {
                 return (bounds["Width"] ?? 0) >= 680 && (bounds["Height"] ?? 0) >= 400
             } ?? false
         }
-        let lock = home.appendingPathComponent("Library/Application Support/Trace/maintenance.lock")
+        let lock = home.appendingPathComponent("Library/Application Support/Trace/Native/maintenance.lock")
         try await wait(.isolatedLock) {
             let fd = open(lock.path, O_RDWR | O_NOFOLLOW)
             if fd == -1 { return false }

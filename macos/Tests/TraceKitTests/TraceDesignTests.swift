@@ -8,6 +8,8 @@ final class TraceDesignTests: XCTestCase {
         let transient = NSError(domain: SCStreamErrorDomain, code: -3811)
         let denied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
         XCTAssertTrue(SmokeWindowCapture.shouldRetry(transient, attempt: 0))
+        XCTAssertFalse(SmokeWindowCapture.shouldRetry(transient, attempt: 0, elapsed: .seconds(2)))
+        XCTAssertFalse(SmokeWindowCapture.shouldRetry(transient, attempt: 1))
         XCTAssertFalse(SmokeWindowCapture.shouldRetry(transient, attempt: SmokeWindowCapture.attempts - 1))
         XCTAssertFalse(SmokeWindowCapture.shouldRetry(denied, attempt: 0))
         XCTAssertTrue(SmokeWindowCapture.canRenderLocally(transient))

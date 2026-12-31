@@ -3,13 +3,15 @@ import ScreenCaptureKit
 
 // Only retry a transient frame acquisition failure. A permission error is final.
 public enum SmokeWindowCapture {
-    public static let attempts = 4
+    // A stalled stream can take most of the UI scenario's time budget to fail.
+    // Allow one quick retry before rendering the same window with AppKit.
+    public static let attempts = 2
     public static func canRenderLocally(_ error: NSError) -> Bool {
         error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.internalError.rawValue
     }
 
-    public static func shouldRetry(_ error: NSError, attempt: Int) -> Bool {
-        attempt + 1 < attempts && canRenderLocally(error)
+    public static func shouldRetry(_ error: NSError, attempt: Int, elapsed: Duration = .zero) -> Bool {
+        attempt + 1 < attempts && elapsed < .seconds(2) && canRenderLocally(error)
     }
 }
 #endif

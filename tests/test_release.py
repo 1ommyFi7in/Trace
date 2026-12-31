@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import build_postgres
 import package_release as release
 
 
@@ -94,7 +96,10 @@ class ReleaseTests(unittest.TestCase):
         with zipfile.ZipFile(self.archive) as archive:
             entries = archive.namelist()
             self.assertCountEqual(entries, expected)
-            self.assertEqual(len(entries), 24)
+            self.assertEqual(len(entries), 71)
+            for name in release.PG_FILES:
+                path = f'Trace.app/Contents/Resources/Postgres/{name}'
+                self.assertEqual(archive.read(path), f'Contents/Resources/Postgres/{name}'.encode())
             for module in ('meeting_import', 'meeting_speech', 'meeting_deadlines'):
                 self.assertIn(f'Trace.app/Contents/Resources/ImportKit/scripts/{module}.py', entries)
             self.assertIn('Trace.app/Contents/Resources/ImportKit/scripts/trace_backup.py', entries)
@@ -113,6 +118,24 @@ class ReleaseTests(unittest.TestCase):
         (kit / 'scripts/app_import.py').unlink()
         self.package(success=False)
         self.assertEqual(self.archive.read_bytes(), original)
+
+    def test_native_runtime_rejects_missing_libraries_and_cluster_files(self):
+        self.prepare_bundle()
+        pg = self.bundle / 'Contents/Resources/Postgres'
+        extra = pg / 'pgdata'
+        extra.mkdir()
+        (extra / 'PG_VERSION').write_text('17')
+        self.package(success=False)
+        shutil.rmtree(extra)
+        (pg / 'lib/libpq.5.dylib').unlink()
+        self.package(success=False)
+
+    def test_native_source_checksum_is_checked_even_when_cached(self):
+        source = self.root / build_postgres.SOURCE
+        source.write_bytes(b'local invalid archive')
+        with patch.object(build_postgres, 'CACHE', self.root):
+            with self.assertRaisesRegex(ValueError, 'Invalid cached source'):
+                build_postgres.source()
 
     def test_distribution_preserves_previous_pair(self):
         self.prepare_bundle()

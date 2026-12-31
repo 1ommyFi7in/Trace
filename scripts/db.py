@@ -118,6 +118,19 @@ class Cluster:
             yield
 
     def compose(self,*args,data=None,stdin=None,stdout=None,stderr=None,timeout=None):
+        if getattr(self, 'native_bin', None):
+            require(args[:3] == ('exec', '-T', 'db') and args[3] in ('psql', 'pg_dump'),
+                    'Неверная утилита встроенной базы')
+            password = self.admin if args[args.index('-U') + 1] == 'postgres' else self.password
+            env = dict(PGHOST='127.0.0.1', PGPORT=str(self.port), PGCONNECT_TIMEOUT='4',
+                       PGSSLMODE='disable', PGPASSWORD=read_limited(password, 256).strip(),
+                       PGOPTIONS='-c lock_timeout=5s -c statement_timeout=120s', LC_ALL='C')
+            cmd = [self.native_bin / args[3], *args[4:]]
+            if args[3] == 'pg_dump':
+                cmd.append('--exclude-schema=trace_replica')
+            return subprocess.run(cmd, check=True, env=env, input=data, stdin=stdin,
+                                  stdout=stdout or subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=timeout or (900 if args[3] == 'pg_dump' or 'trace_cli=1' in args else 15)).stdout
         env = dict(os.environ,TRACE_PORT=str(self.port),TRACE_ADMIN_FILE=str(self.admin))
         if self.docker_host is not None:
             for key in ('DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH',

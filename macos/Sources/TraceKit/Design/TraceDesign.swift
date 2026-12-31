@@ -176,6 +176,7 @@ extension View {
 }
 
 private struct TraceEditor: ViewModifier {
+    @Environment(\.traceControlInk) private var ink
     @Environment(\.colorSchemeContrast) private var contrast
     let focused: Bool
     #if TRACE_RELEASE_SMOKE
@@ -195,7 +196,7 @@ private struct TraceEditor: ViewModifier {
             .background(Color(nsColor: .textBackgroundColor), in: shape)
             .overlay {
                 shape
-                    .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor),
+                    .strokeBorder(focused ? ink : Color(nsColor: .separatorColor),
                                   lineWidth: focused || increasedContrast ? 2 : 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -346,6 +347,7 @@ extension View {
 }
 
 private struct TraceRecordDivider: View {
+    @Environment(\.traceControlInk) private var ink
     let width: CGFloat
     let bounds: ClosedRange<CGFloat>
     let adjust: (CGFloat) -> Void
@@ -355,7 +357,7 @@ private struct TraceRecordDivider: View {
 
     var body: some View {
         Rectangle()
-            .fill(focused ? Color.accentColor : Color(nsColor: .separatorColor))
+            .fill(focused ? ink : Color(nsColor: .separatorColor))
             .frame(width: focused ? 2 : 1)
             .frame(height: 36)
             .frame(width: TraceSpacing.related)
@@ -421,9 +423,7 @@ enum TraceTheme {
     static let line = adaptive(0xd6d6d6, 0x454545)
     static let soft = adaptive(0xecedf1, 0x232323)
     static let muted = adaptive(0x535353, 0xb8b8b8)
-    static let wash = adaptive(0x2568d4, 0x81b2fc).opacity(0.16)
-
-    private static func adaptive(_ light: Int, _ dark: Int) -> Color {
+    static func adaptive(_ light: Int, _ dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: CGFloat(rgb >> 16) / 255,
@@ -539,14 +539,23 @@ private struct TraceSurface: ViewModifier {
     }
 }
 
-private struct TraceControlTintKey: EnvironmentKey {
-    static let defaultValue = TraceTheme.primary
+private struct TraceControlAccentKey: EnvironmentKey {
+    static let defaultValue = TraceControlAccent.blue
 }
 
 extension EnvironmentValues {
-    var traceControlTint: Color {
-        get { self[TraceControlTintKey.self] }
-        set { self[TraceControlTintKey.self] = newValue }
+    var traceControlAccent: TraceControlAccent {
+        get { self[TraceControlAccentKey.self] }
+        set { self[TraceControlAccentKey.self] = newValue }
+    }
+    var traceControlTint: Color { traceControlAccent.tint }
+    var traceControlInk: Color { traceControlAccent.ink }
+}
+
+public extension View {
+    @MainActor func traceControlColors(for model: WorkspaceModel) -> some View {
+        environment(\.traceControlAccent, model.controlAccent)
+            .tint(model.controlTint)
     }
 }
 

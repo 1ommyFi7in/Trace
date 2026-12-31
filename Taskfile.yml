@@ -99,7 +99,6 @@ tasks:
   run:
     cmds:
       - task: release
-      - python3 scripts/db.py up --profile prod
       - open "build/release/Trace.app"
   clean:
     cmds:

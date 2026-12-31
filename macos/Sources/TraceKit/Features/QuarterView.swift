@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct QuarterView: View {
+    @Environment(\.traceControlInk) private var controlInk
     @Bindable var model: QuarterModel
     var workspace: WorkspaceModel? = nil
     @State private var showPreview = false
@@ -109,7 +110,7 @@ struct QuarterView: View {
                         } label: {
                             HStack(alignment: .top, spacing: TraceSpacing.inline) {
                                 Image(systemName: selected ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(selected ? Color.accentColor : TraceTheme.muted)
+                                    .foregroundStyle(selected ? controlInk : TraceTheme.muted)
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(TraceMarkdown.summary(entry.body))
@@ -165,12 +166,9 @@ struct QuarterView: View {
 
     private func report(_ preview: QuarterPreview) -> some View {
         VStack(alignment: .leading, spacing: TraceSpacing.related) {
-            Picker("Вид отчёта", selection: $showingMarkdown) {
-                Text("Предпросмотр").tag(false)
-                Text("Markdown").tag(true)
+            TraceSegments("Вид отчёта", selection: $showingMarkdown, values: [false, true]) {
+                $0 ? "Markdown" : "Предпросмотр"
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .frame(maxWidth: 250)
             Divider()
             ScrollView {

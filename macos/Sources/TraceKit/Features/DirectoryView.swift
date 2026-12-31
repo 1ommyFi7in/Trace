@@ -401,7 +401,9 @@ struct DirectoryView: View {
                 .disabled(model.busy)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    relatedPicker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                    TraceSegments("Связи", selection: relatedSelection, values: model.tabs, title: \.title)
+                        .fixedSize()
+                        .disabled(model.busy)
                     relatedPicker.pickerStyle(.menu)
                 }
                 Spacer(minLength: 0)
@@ -414,10 +416,14 @@ struct DirectoryView: View {
         }
     }
 
-    private var relatedPicker: some View {
-        Picker("Связи", selection: Binding(get: { model.tab }, set: { tab in
+    private var relatedSelection: Binding<RelatedSection> {
+        Binding(get: { model.tab }, set: { tab in
             Task { await model.changeTab(tab) }
-        })) {
+        })
+    }
+
+    private var relatedPicker: some View {
+        Picker("Связи", selection: relatedSelection) {
             ForEach(model.tabs) { Text($0.title).tag($0) }
         }
         .labelsHidden()

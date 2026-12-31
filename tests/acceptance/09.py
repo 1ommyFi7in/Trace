@@ -46,10 +46,11 @@ def check_release(root):
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), PATH=os.defpath, GOTELEMETRY='off',
                TRACE_TEST_SCHEMA='4', TRACE_TEST_MIGRATION_FAIL='1', TRACE_TEST_AUTO_FAIL='1')
     frames = b''.join(json.dumps(dict(v=1, id=method, method=method, params={})).encode() + b'\n'
-                      for method in ('hello', 'dev.seed', 'dev.clearDemo', 'dev.fault', 'dev.diagnostics'))
+                      for method in ('hello', 'dev.seed', 'dev.clearDemo', 'dev.fault', 'dev.diagnostics',
+                                     'focus.explain', 'entries.unknown'))
     process = subprocess.run([helper], input=frames, capture_output=True, env=env, timeout=8, check=True)
     responses = [json.loads(line) for line in process.stdout.splitlines()]
-    require(len(responses) == 5 and responses[0]['result']['profile'] == 'prod'
+    require(len(responses) == 7 and responses[0]['result']['profile'] == 'prod'
             and responses[0]['result']['build'] == (ROOT / 'VERSION').read_text().split()[0]
             and all(item['error']['code'] == 'UNKNOWN_METHOD' for item in responses[1:]),
             'Release содержит команды режима разработки')

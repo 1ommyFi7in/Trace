@@ -17,6 +17,7 @@ import (
 )
 
 type Service struct {
+	SyncStatus      func() any
 	profile         config.Profile
 	build           string
 	lock            *os.File
@@ -67,46 +68,74 @@ func (s *Service) closePool() {
 	}
 }
 
-func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
-	switch request.Method {
+// Resolve the storage route before a bundled server is started. Version
+// probes, disabled commands and unknown methods must leave the profile alone.
+func storageHandler(method string) func(*Service, context.Context, rpc.Request) (any, *rpc.Error, bool) {
+	switch method {
 	case "meeting.createWithActions", "meeting.agenda", "meeting.calendar", "meeting.importConflict":
-		return s.meetings(ctx, request)
+		return (*Service).meetings
 	case "quarter.list", "quarter.preview", "quarter.export":
-		return s.quarter(ctx, request)
+		return (*Service).quarter
 	case "tasks.exportCSV":
-		return s.exportTaskCSV(ctx, request.Params)
+		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+			return s.exportTaskCSV(ctx, request.Params)
+		}
 	case "focus.list":
-		return s.focus(ctx, request.Params)
-	case "focus.explain":
-		return s.explainFocus(ctx, request.Params)
+		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+			return s.focus(ctx, request.Params)
+		}
 	case "overview.context":
-		ids, valid := participantIDs(request.Params["entryIds"])
-		if !valid || len(request.Params) != 1 || len(ids) > 200 {
-			return nil, recordsProblem(store.ErrEntryInvalid), false
+		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+			ids, valid := participantIDs(request.Params["entryIds"])
+			if !valid || len(request.Params) != 1 || len(ids) > 200 {
+				return nil, recordsProblem(store.ErrEntryInvalid), false
+			}
+			if _, err := s.inspect(ctx); err != nil {
+				return nil, recordsProblem(err), false
+			}
+			result, err := store.OverviewContext(ctx, s.pool, ids)
+			return result, recordsProblem(err), false
 		}
-		if _, err := s.inspect(ctx); err != nil {
-			return nil, recordsProblem(err), false
-		}
-		result, err := store.OverviewContext(ctx, s.pool, ids)
-		return result, recordsProblem(err), false
 	case "search.shared":
-		result, err := s.sharedSearch(ctx, request.Params)
-		return result, recordsProblem(err), false
+		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+			result, err := s.sharedSearch(ctx, request.Params)
+			return result, recordsProblem(err), false
+		}
 	case "attachments.add", "attachments.list", "attachments.save", "attachments.remove":
-		return s.attachments(ctx, request)
+		return (*Service).attachments
 	case "people.list", "people.get", "people.create", "people.update", "people.archive",
 		"projects.list", "projects.get", "projects.create", "projects.update", "projects.archive", "projects.summary":
-		return s.directory(ctx, request)
+		return (*Service).directory
 	case "entries.parse":
-		result, err := s.parseEntry(ctx, request.Params)
-		return result, recordsProblem(err), false
+		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+			result, err := s.parseEntry(ctx, request.Params)
+			return result, recordsProblem(err), false
+		}
 	case "offline.apply":
-		result, err := s.applyOffline(ctx, request.Params)
-		return result, recordsProblem(err), false
+		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+			result, err := s.applyOffline(ctx, request.Params)
+			return result, recordsProblem(err), false
+		}
 	case "entries.create", "entries.list", "entries.get", "entries.update", "entries.complete", "entries.reopen", "entries.history", "entries.commitmentStats":
-		return s.entries(ctx, request)
+		return (*Service).entries
 	case "backup.export", "backup.inspect", "backup.restore", "backup.rollback", "backup.auto":
-		return s.transfer(ctx, request)
+		return (*Service).transfer
+	default:
+		return nil
+	}
+}
+
+func NeedsStorage(request rpc.Request) bool {
+	return (request.Method == "health" && len(request.Params) == 0) || storageHandler(request.Method) != nil
+}
+
+func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
+	if handle := storageHandler(request.Method); handle != nil {
+		return handle(s, ctx, request)
+	}
+	switch request.Method {
+	case "focus.explain":
+		return s.explainFocus(ctx, request.Params)
 	case "hello", "health", "shutdown":
 		if len(request.Params) != 0 {
 			return nil, &rpc.Error{Code: "BAD_REQUEST", Message: "Ожидается пустой объект params"}, false
@@ -126,6 +155,7 @@ func (s *Service) Handle(ctx context.Context, request rpc.Request) (any, *rpc.Er
 }
 
 type healthResult struct {
+	Sync      any        `json:"sync,omitempty"`
 	Connected bool       `json:"connected"`
 	Schema    *int32     `json:"schema"`
 	Workspace *string    `json:"workspace"`
@@ -168,6 +198,9 @@ func (s *Service) health(ctx context.Context) healthResult {
 	}
 	s.developerEvent("health.connected")
 	result.Connected = true
+	if s.SyncStatus != nil {
+		result.Sync = s.SyncStatus()
+	}
 	result.Database, result.History = state.Database, state.History
 	result.Schema, result.Workspace = &metadata.Schema, &metadata.Workspace
 	return result

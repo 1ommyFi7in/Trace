@@ -629,7 +629,7 @@ class Helper:
         if len(raw) > MAX_FRAME:
             raise ImportError("Запрос превышает предел сообщения ядра.")
         pending = memoryview(raw + b"\n")
-        deadline = clock.monotonic() + 5
+        deadline = clock.monotonic() + (45 if method == "health" else 5)
         with selectors.DefaultSelector() as selector:
             selector.register(self.process.stdin, selectors.EVENT_WRITE)
             while pending:

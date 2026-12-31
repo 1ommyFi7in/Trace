@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct InboxView: View {
+    @Environment(\.traceControlInk) private var controlInk
     struct ReturnAction {
         let title: String
         let hint: String
@@ -143,20 +144,20 @@ struct InboxView: View {
             Button(inbox.nextCursor == nil && inbox.status == .open && inbox.group == nil ? "Все · \(inbox.items.count)" : "Все") {
                 navigate(.filter(.open, inbox.privateScope))
             }
-            .tint(inbox.status == .open && inbox.group == nil ? TraceTheme.accent : TraceTheme.muted)
+            .tint(inbox.status == .open && inbox.group == nil ? controlInk : TraceTheme.muted)
             Button("Неразобранные") {
                 navigate(.filter(.open, inbox.privateScope, .unassigned))
             }
-            .tint(inbox.group == .unassigned ? TraceTheme.accent : TraceTheme.muted)
+            .tint(inbox.group == .unassigned ? controlInk : TraceTheme.muted)
             Button("С вложениями") {
                 navigate(.filter(.open, inbox.privateScope, .attachments))
             }
-            .tint(inbox.group == .attachments ? TraceTheme.accent : TraceTheme.muted)
+            .tint(inbox.group == .attachments ? controlInk : TraceTheme.muted)
             .smokeRenderedLabel("inbox-with-attachments")
             Button("Завершённые") {
                 navigate(.filter(.completed, inbox.privateScope))
             }
-            .tint(inbox.status == .completed ? TraceTheme.accent : TraceTheme.muted)
+            .tint(inbox.status == .completed ? controlInk : TraceTheme.muted)
         }
         .disabled(selecting)
     }

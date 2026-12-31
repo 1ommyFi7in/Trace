@@ -284,14 +284,14 @@ struct TraceApp: App {
 
         Window("Быстрая запись", id: "quick-entry") {
             QuickEntryView(workspace: model)
-                .tint(model.controlTint)
+                .traceControlColors(for: model)
         }
         .defaultSize(width: 510, height: 335)
         .windowResizability(.contentMinSize)
 
         Settings {
             TraceSettingsView(model: model)
-                .tint(model.controlTint)
+                .traceControlColors(for: model)
         }
 
         MenuBarExtra("Trace", systemImage: "square.grid.2x2") {

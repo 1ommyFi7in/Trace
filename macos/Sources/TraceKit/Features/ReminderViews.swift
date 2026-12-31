@@ -27,6 +27,7 @@ struct ReminderPreferences: View {
             Toggle("Доставлять уведомления", isOn: $reminders.settings.enabled)
                 .disabled(reminders.authorization != .allowed && !reminders.hasRequestedPermission)
             Toggle("Звук", isOn: $reminders.settings.sound)
+                .smokeRenderedLabel("reminders-sound")
             Toggle("Показывать текст записи в уведомлении", isOn: $reminders.settings.showTitle)
             Picker("Напоминание о сроке", selection: $reminders.settings.leadMinutes) {
                 Text("Не уведомлять о сроке").tag(Int?.none)
@@ -38,6 +39,41 @@ struct ReminderPreferences: View {
                 Text("За день").tag(Optional(1440))
             }
             if let error = reminders.error { TraceNotice(message: error) }
+        }
+        .toggleStyle(ReminderCheckbox())
+    }
+}
+
+private struct ReminderCheckbox: ToggleStyle {
+    @Environment(\.traceControlTint) private var tint
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                let shape = RoundedRectangle(cornerRadius: 5)
+                shape.fill(configuration.isOn ? tint : Color.primary.opacity(0.1))
+                    .frame(width: 16, height: 16)
+                    .overlay {
+                        if configuration.isOn {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        if contrast == .increased { shape.strokeBorder(.primary) }
+                    }
+                configuration.label
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.5)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.checkbox)
         }
     }
 }

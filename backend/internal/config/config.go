@@ -29,6 +29,7 @@ type Profile struct {
 	Port              uint16
 	Project           string
 	DockerPath        string
+	NativeBin         string
 	Clock             func() (time.Time, error)
 	TestSchemaV4      bool
 	TestMigrationFail bool
@@ -121,4 +122,13 @@ func readRegular(path string, max int64) ([]byte, error) {
 		return nil, errors.New("profile file too large")
 	}
 	return data, err
+}
+
+// AdminPassword is only used by the bundled database maintenance utilities.
+func (p Profile) AdminPassword() (string, error) {
+	data, err := readRegular(filepath.Join(p.Home, "admin.secret"), 256)
+	if err != nil || !appPassword.MatchString(strings.TrimSpace(string(data))) {
+		return "", ErrPassword
+	}
+	return strings.TrimSpace(string(data)), nil
 }

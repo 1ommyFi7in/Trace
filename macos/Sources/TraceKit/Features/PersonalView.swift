@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PersonalView: View {
+    @Environment(\.traceControlInk) private var controlInk
     @Bindable var notes: PersonalModel
     let meetings: MeetingModel
     let quarter: QuarterModel
@@ -32,7 +33,8 @@ struct PersonalView: View {
                 }
                 HStack {
                     ViewThatFits(in: .horizontal) {
-                        tabs.pickerStyle(.segmented).fixedSize()
+                        TraceSegments("Личный раздел", selection: $tab, values: PersonalTab.allCases,
+                                      title: \.title).fixedSize()
                         tabs.pickerStyle(.menu)
                     }
                     Spacer()
@@ -67,13 +69,13 @@ struct PersonalView: View {
         VStack(alignment: .leading, spacing: TraceSpacing.inline) {
             Label("Записи скрыты из общего пространства", systemImage: "lock")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(TraceTheme.accent)
+                .foregroundStyle(controlInk)
             Text("Личные записи доступны только в этом разделе. Они не попадают в общий поиск, обзор и общие отчёты.")
                 .font(.system(size: 13))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(TraceSpacing.section)
-        .background(TraceTheme.wash, in: RoundedRectangle(cornerRadius: TraceRadius.panel))
+        .background(controlInk.opacity(0.16), in: RoundedRectangle(cornerRadius: TraceRadius.panel))
         .padding(.horizontal, TraceSpacing.page)
         .padding(.top, TraceSpacing.related)
     }
@@ -94,6 +96,7 @@ struct PersonalView: View {
 }
 
 private struct PersonalNotesView: View {
+    @Environment(\.traceControlInk) private var controlInk
     @Bindable var model: PersonalModel
     let page: Bool
     @State private var draft = PersonalDraft()
@@ -218,7 +221,7 @@ private struct PersonalNotesView: View {
                 ForEach(visibleRows) { entry in
                     let summary = TraceMarkdown.summary(entry.body)
                     HStack(spacing: TraceSpacing.related) {
-                        if !page { TraceGlyph(symbol: symbol(entry), tint: TraceTheme.accent) }
+                        if !page { TraceGlyph(symbol: symbol(entry), tint: controlInk) }
                         VStack(alignment: .leading, spacing: 4) {
                             Text(summary).font(.system(size: 13, weight: .semibold)).lineLimit(2)
                             HStack {
@@ -232,10 +235,10 @@ private struct PersonalNotesView: View {
                         if page {
                             Text("Скрыто")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(TraceTheme.accent)
+                                .foregroundStyle(controlInk)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(TraceTheme.wash, in: RoundedRectangle(cornerRadius: TraceRadius.badge))
+                                .background(controlInk.opacity(0.16), in: RoundedRectangle(cornerRadius: TraceRadius.badge))
                         }
                         Image(systemName: "chevron.right").foregroundStyle(TraceTheme.muted)
                     }
@@ -254,7 +257,7 @@ private struct PersonalNotesView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: TraceSpacing.related) {
                     TraceChoiceRow {
-                        TraceSectionHeading(label(entry), symbol: symbol(entry), tint: TraceTheme.accent)
+                        TraceSectionHeading(label(entry), symbol: symbol(entry), tint: controlInk)
                         Button("Изменить", systemImage: "square.and.pencil") { edit(entry) }
                             .traceAction()
                             .help("Изменить личную запись")

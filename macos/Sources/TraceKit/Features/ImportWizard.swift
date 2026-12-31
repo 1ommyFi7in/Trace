@@ -157,6 +157,7 @@ extension WorkspaceModel {
 }
 
 struct ImportWizard: View {
+    @Environment(\.traceControlInk) private var controlInk
     let model: WorkspaceModel
     let summary: Bool
     @Environment(\.dismiss) private var dismiss
@@ -361,12 +362,12 @@ struct ImportWizard: View {
         return Label("Вставьте расшифровку ниже или перетащите сюда один файл .md или .txt в UTF-8 до 16 КиБ.",
                      systemImage: "square.and.arrow.down")
             .font(.callout)
-            .foregroundStyle(dropTargeted ? TraceTheme.accent : TraceTheme.muted)
+            .foregroundStyle(dropTargeted ? controlInk : TraceTheme.muted)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(TraceSpacing.related)
-            .background(dropTargeted ? TraceTheme.wash : TraceTheme.canvas, in: shape)
-            .overlay(shape.strokeBorder(dropTargeted ? TraceTheme.accent : TraceTheme.line,
+            .background(dropTargeted ? controlInk.opacity(0.16) : TraceTheme.canvas, in: shape)
+            .overlay(shape.strokeBorder(dropTargeted ? controlInk : TraceTheme.line,
                                         style: StrokeStyle(lineWidth: 1, dash: [5, 3])))
             .contentShape(Rectangle())
             .dropDestination(for: URL.self) { urls, _ in
@@ -396,11 +397,11 @@ struct ImportWizard: View {
                 Button("Обновить проекты") { loadProjects() }
                 Text("Для встречи нужен активный проект.").foregroundStyle(.secondary)
             }
-            Picker("Видимость", selection: $personal) {
-                Text("Общая").tag(false)
-                Text("Личная").tag(true)
+            LabeledContent("Видимость") {
+                TraceSegments("Видимость", selection: $personal, values: [false, true]) {
+                    $0 ? "Личная" : "Общая"
+                }
             }
-            .pickerStyle(.segmented)
             if !personal {
                 Toggle("Создать недостающие карточки участников", isOn: $createMissing)
             }
@@ -656,7 +657,7 @@ struct ImportWizard: View {
             }
             if let action {
                 Text(action.body)
-                Text(details(action, plan: plan)).font(.caption).foregroundStyle(TraceTheme.accent)
+                Text(details(action, plan: plan)).font(.caption).foregroundStyle(controlInk)
             }
             ForEach(matches.indices, id: \.self) { index in
                 let match = matches[index]
@@ -688,7 +689,7 @@ struct ImportWizard: View {
                 case "create": applied ? "Создано отдельно" : "Создать отдельно"
                 default: applied ? "Обновлён только срок" : "Обновить только срок"
                 }
-                Text(status).font(.callout).foregroundStyle(TraceTheme.accent)
+                Text(status).font(.callout).foregroundStyle(controlInk)
             }
             if !applied, !action.problems.isEmpty || owners[key] != nil {
                 Picker("Исполнитель", selection: choice($owners, key: key)) {

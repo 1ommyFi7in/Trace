@@ -87,6 +87,24 @@ final class OfflineWorkspace {
         try persist([value] + books.dropFirst())
     }
 
+    // An upgrade first launched without Docker has its own new scope.
+    // Only migrate an old journal once the helper has verified and merged
+    // the exact original peer. Leave every unrelated book untouched.
+    func recover(from peer: ReminderScope, into local: ReminderScope) {
+        guard peer.profile == profile, local.profile == profile, peer != local,
+              !editingDraft, !isSyncing, let source = books.first(where: { $0.scope == peer }),
+              source.items.contains(where: \.pending),
+              !books.contains(where: { $0.scope == local && $0.items.contains(where: \.pending) }) else { return }
+        var migrated = source
+        migrated.items.removeAll { !$0.pending }
+        migrated.scope = local
+        migrated.lastSync = nil
+        do {
+            try persist([migrated] + books.filter { $0.scope != peer && $0.scope != local })
+        } catch { return }
+        connectedScope = local
+    }
+
     func connect(_ scope: ReminderScope?) {
         guard enabled, let scope, scope.profile == profile, !scope.database.isEmpty else {
             connectedScope = nil
@@ -203,7 +221,7 @@ final class OfflineWorkspace {
     }
 
     /// A failed read of any page leaves the previous complete snapshot and journal intact.
-    func sync(client: CoreClient, explicit: Bool = false) async -> Bool {
+    func sync(client: CoreClient, explicit: Bool = false, journalOnly: Bool = false) async -> Bool {
         guard !isSyncing, let scope = connectedScope, book.scope == scope,
               explicit || !isPaused, storageError == nil else { return false }
         isSyncing = true
@@ -253,7 +271,7 @@ final class OfflineWorkspace {
             }
             try verify(scope)
             var next = book
-            next.items = merged
+            next.items = journalOnly ? merged.filter(\.pending) : merged
             if next.items != book.items || explicit || lastSync.map({ Date().timeIntervalSince($0) >= 120 }) != false {
                 next.lastSync = Date()
                 try replace(next)

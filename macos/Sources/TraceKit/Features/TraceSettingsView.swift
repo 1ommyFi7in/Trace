@@ -20,6 +20,16 @@ enum TraceControlAccent: String, CaseIterable {
         case .plum: Color(red: 0.54, green: 0.25, blue: 0.55)
         }
     }
+
+    /// A lighter variant in dark mode for text, outlines and focus indicators.
+    var ink: Color {
+        switch self {
+        case .blue: TraceTheme.accent
+        case .neutral: TraceTheme.adaptive(0x454950, 0xd1d4d8)
+        case .green: TraceTheme.ocean
+        case .plum: TraceTheme.adaptive(0x793779, 0xe9a9ef)
+        }
+    }
 }
 
 public extension WorkspaceModel {
@@ -136,13 +146,8 @@ public struct TraceSettingsView: View {
     }
 
     private var appearanceControls: some View {
-        let themes = Picker("Оформление", selection: $model.appearance) {
-            ForEach(TraceAppearance.allCases) { appearance in
-                Text(appearance.title).tag(appearance)
-            }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
+        let themes = TraceSegments("Оформление", selection: $model.appearance,
+                                   values: TraceAppearance.allCases, title: \.title)
         .fixedSize()
         .accessibilityIdentifier("appearance")
         .smokeRenderedLabel("Оформление")
@@ -161,6 +166,7 @@ public struct TraceSettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .smokeRenderedLabel("settings-accent:" + accent.rawValue)
             }
         }.fixedSize()
         return ViewThatFits(in: .horizontal) {

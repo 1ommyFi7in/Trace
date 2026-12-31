@@ -293,9 +293,16 @@ def main(argv=None, *, cluster_factory=Cluster, app_scope=None):
         return report
     sql = SQL.read_bytes()
     with contextlib.ExitStack() as stack:
-        endpoint = stack.enter_context(docker_context())
-        cluster = bounded_cluster(cluster_factory(args.profile))
-        stack.enter_context(cluster.lock())
+        cluster = cluster_factory(args.profile)
+        if getattr(cluster, 'native_bin', None):
+            endpoint = 'native'
+            # The app's import helper holds the engine lock and shares only
+            # this maintenance lock with its own psql subprocesses.
+            stack.enter_context(cluster.lock(shared=True))
+        else:
+            endpoint = stack.enter_context(docker_context())
+            cluster = bounded_cluster(cluster)
+            stack.enter_context(cluster.lock())
         database = cluster.state()['database']
         schema, workspace = cluster.verify_metadata(database, stderr=subprocess.DEVNULL)
         if schema != SCHEMA:

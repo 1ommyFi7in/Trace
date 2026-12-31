@@ -14,7 +14,7 @@ SUITES = {
     'obsidian_import': ('scripts/obsidian_import.py', 'scripts/app_import.py', 'scripts/import.sql'),
     'obsidian_vault': ('scripts/obsidian_', 'scripts/app_import.py', 'scripts/import.sql'),
     'runner': ('Taskfile.yml', 'scripts/agent.py'),
-    'release': ('Taskfile.yml', 'scripts/build.sh', 'scripts/package_release.py', 'VERSION'),
+    'release': ('Taskfile.yml', 'scripts/build.sh', 'scripts/build_postgres.py', 'scripts/package_release.py', 'VERSION'),
     'acceptance_core': ('tests/acceptance/04.py', 'backend/cmd/', 'backend/internal/config/'),
 }
 

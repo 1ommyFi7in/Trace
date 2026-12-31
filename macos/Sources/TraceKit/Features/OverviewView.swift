@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct OverviewView: View {
+    @Environment(\.traceControlInk) private var controlInk
     @Environment(\.timeZone) private var calendarZone
     @State private var portfolio: ProjectPortfolioSession?
     @State private var completing: UUID?
@@ -225,11 +226,11 @@ struct OverviewView: View {
                         .accessibilityHidden(true)
                 }
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(TraceTheme.accent)
+                .foregroundStyle(controlInk)
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+            .buttonStyle(OverviewHoverStyle(tint: controlInk))
             .accessibilityIdentifier(id ?? link)
             .smokeRenderedLabel(id)
         }
@@ -277,7 +278,7 @@ struct OverviewView: View {
                 Text(OverviewMeetingCard.time(item.date, zone: calendarZone))
                     .monospacedDigit().foregroundStyle(TraceTheme.muted)
                     .frame(width: 40, alignment: .leading)
-                Capsule().fill(item.meeting.completed ? TraceTheme.muted : TraceTheme.accent)
+                Capsule().fill(item.meeting.completed ? TraceTheme.muted : controlInk)
                     .frame(width: 3, height: 26).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(TraceMarkdown.summary(item.meeting.title.isEmpty ? "Встреча" : item.meeting.title))
@@ -288,14 +289,14 @@ struct OverviewView: View {
                 }
                 Spacer(minLength: 0)
                 if item.id == OverviewMeeting.next(in: overview.meetings.items, at: Date())?.id {
-                    badge("Далее", tint: TraceTheme.accent)
+                    badge("Далее", tint: controlInk)
                 }
             }
             .font(.system(size: 12))
             .frame(minHeight: 36)
             .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .accessibilityElement(children: .combine)
         .smokeRenderedLabel("overview-meeting:" + item.id.uuidString.lowercased())
     }
@@ -343,7 +344,7 @@ struct OverviewView: View {
                                 .smokeRenderedLabel("overview-complete:" + item.entry.body)
                             }
                             row(item.entry, badge: item.group.title,
-                                tint: item.group == .overdue ? TraceTheme.danger : TraceTheme.accent,
+                                tint: item.group == .overdue ? TraceTheme.danger : controlInk,
                                 symbol: item.entry.kind == "action" ? nil : "clock")
                                 .smokeRenderedLabel("overview-priority:" + item.entry.body)
                         }

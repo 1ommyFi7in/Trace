@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct FocusView: View {
+    @Environment(\.traceControlInk) private var controlInk
     @Bindable var model: FocusModel
     let reminders: ReminderCoordinator
     var scope: SharedSearchScope?
@@ -253,13 +254,13 @@ struct FocusView: View {
         return Button { select(value) } label: {
             Text(value.title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(choice == value ? TraceTheme.accent : TraceTheme.muted)
+                .foregroundStyle(choice == value ? controlInk : TraceTheme.muted)
                 .padding(.horizontal, 10).frame(height: 32)
-                .background(choice == value ? TraceTheme.wash : TraceTheme.paper, in: shape)
+                .background(choice == value ? controlInk.opacity(0.16) : TraceTheme.paper, in: shape)
                 .overlay(shape.strokeBorder(choice == value ? .clear : TraceTheme.line))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(OverviewHoverStyle(tint: TraceTheme.accent))
+        .buttonStyle(OverviewHoverStyle(tint: controlInk))
         .accessibilityAddTraits(choice == value ? .isSelected : [])
         .smokeRenderedLabel(value == .all || value.mode != .active ? "focus-mode:" + value.mode.rawValue : nil)
     }
