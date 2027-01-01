@@ -147,7 +147,7 @@ extension WorkspaceModel {
             if reply.status == "applied", canExport { return nil }
             return reply.message ?? (upgrading
                 ? "Не удалось подтвердить обновление. Проверьте подключение перед повтором."
-                : "База запущена, но Trace пока не может подключиться.")
+                : "База запущена, но Orbit пока не может подключиться.")
         } catch {
             return upgrading
                 ? "Не удалось обновить базу. Проверьте Docker, свободное место и доступность резервных копий."
@@ -334,9 +334,9 @@ struct ImportWizard: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             if summary {
-                Text("Trace повторно проверит данные и сохранит встречу, решения и выбранные поручения. Новые общие карточки участников сохраняются отдельно.")
+                Text("Orbit повторно проверит данные и сохранит встречу, решения и выбранные поручения. Новые общие карточки участников сохраняются отдельно.")
             } else {
-                Text("Trace проверит источник и базу ещё раз и создаст резервную копию перед записью.")
+                Text("Orbit проверит источник и базу ещё раз и создаст резервную копию перед записью.")
             }
         }
         .task {
@@ -433,7 +433,7 @@ struct ImportWizard: View {
                         .smokeRenderedLabel("analysis-date")
                 }
             }
-            Text("Trace рассчитает сроки «сегодня» и «завтра» от указанной даты. Дата встречи в календаре не изменится.")
+            Text("Orbit рассчитает сроки «сегодня» и «завтра» от указанной даты. Дата встречи в календаре не изменится.")
                 .font(.callout)
                 .foregroundStyle(TraceTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -459,7 +459,7 @@ struct ImportWizard: View {
             if let vault {
                 Text(vault.path).textSelection(.enabled)
             }
-            Text("Заметки, задачи и вложения будут личными. Перед записью Trace сохранит копию базы.")
+            Text("Заметки, задачи и вложения будут личными. Перед записью Orbit сохранит копию базы.")
                 .foregroundStyle(.secondary)
         }
         Section("Что перенести вместе с заметками") {
@@ -475,7 +475,7 @@ struct ImportWizard: View {
                 Text(line).textSelection(.enabled)
             }
             if result.status == "applied" && !summary {
-                Text("Копия базы до импорта сохранена в папке Backups профиля Trace.")
+                Text("Копия базы до импорта сохранена в папке Backups профиля Orbit.")
             }
         }
     }
@@ -547,7 +547,7 @@ struct ImportWizard: View {
 
     private func manualReview(_ hints: [Plan.ReviewHint]) -> some View {
         DisclosureGroup(isExpanded: $showHints) {
-            Text("Фразы останутся в тексте встречи. Trace не создаст по ним задач или решений. Чтобы уточнить формулировку, нажмите «К тексту».")
+            Text("Фразы останутся в тексте встречи. Orbit не создаст по ним задач или решений. Чтобы уточнить формулировку, нажмите «К тексту».")
                 .font(.callout)
                 .foregroundStyle(TraceTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -859,7 +859,7 @@ struct ImportWizard: View {
             } catch {
                 resetPreview()
                 if let problem = error as? CoreClientError, problem == .busy {
-                    self.error = "Trace выполняет другой запрос. Повторите через несколько секунд."
+                    self.error = "Orbit выполняет другой запрос. Повторите через несколько секунд."
                 } else {
                     self.error = "Не удалось завершить импорт. Проверьте Python 3.9+, подключение и данные перед повтором."
                 }

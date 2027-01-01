@@ -43,7 +43,7 @@ struct BackupView: View {
             let enabled = canSave()
             return VStack(alignment: .leading, spacing: TraceSpacing.panel) {
                 HStack {
-                    Text("TRACE  /  ДАННЫЕ")
+                    Text("ORBIT  /  ДАННЫЕ")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(TraceTheme.muted)
                     Spacer()
@@ -176,8 +176,8 @@ struct BackupView: View {
                 .accessibilityIdentifier(needsUpgrade ? "db-upgrade" : "db-start")
                 .smokeRenderedLabel(title)
                 Text(needsUpgrade
-                     ? "Trace сохранит резервную копию и проверит обновлённую базу перед переключением. Предыдущая база останется доступна для отката."
-                     : "Откройте Docker Desktop и дождитесь запуска движка. Нужен Python 3.9+. Trace сам загрузит PostgreSQL 17 и создаст базу. Файл Compose уже внутри приложения.")
+                     ? "Orbit сохранит резервную копию и проверит обновлённую базу перед переключением. Предыдущая база останется доступна для отката."
+                     : "Откройте Docker Desktop и дождитесь запуска движка. Нужен Python 3.9+. Orbit сам загрузит PostgreSQL 17 и создаст базу. Файл Compose уже внутри приложения.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 DockerStartupLink()
@@ -210,7 +210,7 @@ struct BackupView: View {
         if model.showsLegacyJournal {
             panel("Ранее сохранённые изменения", symbol: "internaldrive") {
                 dataAction("Просмотреть правки", symbol: "arrow.triangle.2.circlepath", id: "offline-transfer",
-                           description: "Проверить изменения из предыдущей версии Trace") {
+                           description: "Проверить изменения из предыдущей версии Orbit") {
                     model.offline.presented = true
                 }
             }
@@ -229,7 +229,7 @@ struct BackupView: View {
             .disabled(!canExportTasks)
             Divider()
             dataAction("Импорт базы…", symbol: "square.and.arrow.down", id: "backup-inspect",
-                       description: "Открыть копию Trace v2 или прежний архив v1", action: selectArchive)
+                       description: "Открыть копию Orbit v2 или прежний архив v1", action: selectArchive)
                 .disabled(transfer.busy || model.importBusy || needsUpgrade)
         }
         if transfer.busy || transfer.failure != nil || transfer.notice != nil {
@@ -317,7 +317,7 @@ struct BackupView: View {
                 }
                 LabeledContent("Рабочее пространство", value: manifest.workspace.uuidString.lowercased())
                     .textSelection(.enabled)
-                Text("Открывайте только доверенные копии. Trace восстановит архив в отдельную базу и сохранит текущую для отката.")
+                Text("Открывайте только доверенные копии. Orbit восстановит архив в отдельную базу и сохранит текущую для отката.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -385,19 +385,24 @@ struct BackupView: View {
             HStack(spacing: TraceSpacing.related) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.system(size: 13, weight: .semibold))
+                        .smokeRenderedLabel("transfer-title:" + id)
                     Text(description)
                         .font(.callout)
                         .foregroundStyle(TraceTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                        .smokeRenderedLabel("transfer-description:" + id)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: symbol)
                     .foregroundStyle(controlInk)
                     .frame(width: 32, height: 28)
                     .background(TraceTheme.soft, in: RoundedRectangle(cornerRadius: TraceRadius.badge, style: .continuous))
+                    .smokeRenderedLabel("transfer-icon:" + id)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(TraceTheme.muted)
+                    .smokeRenderedLabel("transfer-arrow:" + id)
             }
-            .padding(.vertical, 6)
+            .padding(.horizontal, TraceSpacing.related)
+            .padding(.vertical, TraceSpacing.inline)
             .contentShape(Rectangle())
         }
         .buttonStyle(OverviewHoverStyle(tint: controlInk))
@@ -405,8 +410,8 @@ struct BackupView: View {
         .accessibilityLabel(title)
         .accessibilityHint(description)
         .accessibilityIdentifier(id)
+        .smokeRenderedLabel("transfer-row:" + id)
         .smokeRenderedLabel(title)
-
     }
 
     @ViewBuilder private var feedback: some View {
@@ -468,7 +473,7 @@ struct BackupView: View {
     private func selectDirectory() {
         let panel = NSOpenPanel()
         panel.title = "Выберите папку для копии"
-        panel.message = "Файл .tracebackup содержит все данные без шифрования. Для восстановления нужна версия Trace с поддержкой формата v2."
+        panel.message = "Файл .tracebackup содержит все данные без шифрования. Для восстановления нужна версия Orbit с поддержкой формата v2."
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
@@ -480,7 +485,7 @@ struct BackupView: View {
 
     private func selectArchive() {
         let panel = NSOpenPanel()
-        panel.title = "Выберите копию Trace"
+        panel.title = "Выберите копию Orbit"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.message = "Поддерживаются бинарные копии v2 и архивы v1 с расширением .tracebackup."

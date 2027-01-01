@@ -47,6 +47,15 @@ public struct WorkspaceView: View {
                 .onAppear { model.scheduleOfflineRefresh() }
         }
         .task(id: model.nativeStorage) { await model.monitorOffline() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
+            model.growth.lock()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            model.growth.lock()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            model.workspaceWillClose(notification)
+        }
     }
 
     private var sidebarCountKey: OverviewModel.CountKey? {
@@ -150,7 +159,7 @@ public struct WorkspaceView: View {
             #endif
             if model.isDevelopment && size.width >= 960 {
                 ToolbarItem(placement: .automatic) {
-                    Text("Trace Dev")
+                    Text("Orbit Dev")
                         .font(.callout.weight(.medium))
                         .help("Профиль разработки")
                         .accessibilityLabel("Профиль разработки")
@@ -167,8 +176,8 @@ public struct WorkspaceView: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .disabled(!model.canNavigateWorkspace)
-                .help("Поиск по Trace (⇧⌘F) и команды (⌘K)")
-                .accessibilityLabel("Поиск по Trace")
+                .help("Поиск по Orbit (⇧⌘F) и команды (⌘K)")
+                .accessibilityLabel("Поиск по Orbit")
                 .accessibilityHint("Поиск по разделам и командам")
                 .accessibilityIdentifier("workspace-command-palette")
             }
@@ -204,7 +213,7 @@ public struct WorkspaceView: View {
                             .smokeRenderedLabel("workspace-menu")
                     }
                     .disabled(!model.canNavigateWorkspace)
-                    .help("Разделы Trace")
+                    .help("Разделы Orbit")
                     .accessibilityIdentifier("workspace-menu")
                     .popover(isPresented: $menuPresented, arrowEdge: .top) {
                         let height: CGFloat = 426
@@ -333,6 +342,9 @@ public struct WorkspaceView: View {
             MeetingView(model: model.meetings, workspace: model, destination: $meetingDestination,
                         openPeople: { model.section = .people }) { openLinkedEntry(EntryDestination($0)) }
                 .navigationTitle(WorkspaceSection.meetings.title)
+        } else if model.section == .growth {
+            GrowthView(model: model.growth, openPeople: { model.section = .people })
+                .navigationTitle(WorkspaceSection.growth.title)
         } else if model.section == .quarter {
             QuarterView(model: model.quarter, workspace: model)
                 .navigationTitle("Итоги и отчёты")
@@ -359,6 +371,8 @@ public struct WorkspaceView: View {
         guard model.sharedSearchScope == destination.scope else { return }
         let item = destination.item
         switch item.type {
+        case .growth:
+            model.openLinkedGrowth(item.id, scope: destination.scope)
         case .entry:
             openLinkedEntry(EntryDestination(sharedID: item.id, completed: item.completed),
                             scope: destination.scope)
@@ -538,8 +552,8 @@ struct WorkspaceConnectionRecovery: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if !model.nativeStorage && model.healthProblem?.code == "DB_UNAVAILABLE" {
                 Text(model.isDevelopment
-                     ? "Откройте Docker. В Терминале из папки проекта выполните task dev, чтобы запустить базу Trace Dev."
-                     : "Дождитесь запуска Docker Desktop. Затем нажмите ⌘3 → «Запустить локальную базу». PostgreSQL настроит Trace.")
+                     ? "Откройте Docker. В Терминале из папки проекта выполните task dev, чтобы запустить базу Orbit Dev."
+                     : "Дождитесь запуска Docker Desktop. Затем нажмите ⌘3 → «Запустить локальную базу». PostgreSQL настроит Orbit.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.isDevelopment { DockerStartupLink() }

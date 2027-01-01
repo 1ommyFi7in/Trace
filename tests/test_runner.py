@@ -16,7 +16,7 @@ class Runner(unittest.TestCase):
             shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
             shutil.copytree(ROOT / 'tasks', repo / 'tasks')
             for default, override in [(None, None), ('next', None), ('02', None),
-                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36'))]:
+                                      *(('02', task) for task in ('03', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39'))]:
                 with self.subTest(default=default, override=override):
                     env = os.environ.copy()
                     env.pop('TASK', None)
@@ -32,6 +32,8 @@ class Runner(unittest.TestCase):
                     self.assertIn('«## Точка продолжения»', output)
                     self.assertIn('номер его строки в билете', output)
                     self.assertIn('Только перед выпуском', output)
+                    self.assertIn('task verify-regression TASKS=', output)
+                    self.assertIn('docs/TESTING.md', output)
                     if task not in (None, 'next'):
                         spec = next((repo / 'tasks').glob(f'{task}-*.md'))
                         self.assertIn(f'Выполни только задачу {task}.', output)
@@ -81,42 +83,87 @@ exit 1
                     self.assertNotIn('После CHECKED или PASS продолжай',args)
                     self.assertFalse((repo/'.agent/01.json').exists())
 
-    def test_targeted_and_release_plans(self):
-        # Exercise only a temporary CLI fixture. Never launch Trace, model tools or Docker.
+    def driver_fixture(self, repo):
+        # Only disposable CLI fixtures. Never launch Trace, model tools or Docker.
+        (repo / 'scripts').mkdir()
+        (repo / 'handoff').mkdir()
+        shutil.copyfile(ROOT / 'scripts/agent.py', repo / 'scripts/agent.py')
+        shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
+        shutil.copytree(ROOT / 'tasks', repo / 'tasks')
+        acceptance = repo / 'tests/acceptance'
+        acceptance.mkdir(parents=True)
+        specs = sorted((repo / 'tasks').glob('*.md'))
+        for spec in specs:
+            task = spec.name[:2]
+            (repo / 'handoff' / f'{task}.md').write_text(
+                'STATUS: READY\n## Изменения\n## Проверки\n## Ограничения\n## Дальше\n'
+            )
+            if task != '01':
+                (acceptance / f'{task}.py').write_text(
+                    "import sys\nwith open('commands', 'a') as log:\n"
+                    f"    print('acceptance {task}', *sys.argv[1:], file=log)\n"
+                )
+        task_cli = shutil.which('task')
+        fake_task = repo / 'task'
+        fake_task.write_text('#!/bin/sh\nprintf "task %s\\n" "$1" >> commands\n')
+        fake_task.chmod(0o700)
+        (repo / 'scripts/build.sh').write_text('echo "build $1" >> commands\n')
+        env = dict(os.environ, PATH=str(repo)+os.pathsep+os.environ['PATH'], TASK='next')
+
+        env.pop('TRACE_AGENT_ACTIVE', None)
+
+        def invoke(*args, success=True):
+            result = subprocess.run([task_cli, *args], cwd=repo, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+            return result.stdout + result.stderr
+
+        return invoke, specs
+
+    def test_regression_plan(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
-            (repo / 'scripts').mkdir()
-            (repo / 'handoff').mkdir()
-            shutil.copyfile(ROOT / 'scripts/agent.py', repo / 'scripts/agent.py')
-            shutil.copyfile(ROOT / 'Taskfile.yml', repo / 'Taskfile.yml')
-            shutil.copytree(ROOT / 'tasks', repo / 'tasks')
-            acceptance = repo / 'tests/acceptance'
-            acceptance.mkdir(parents=True)
-            specs = sorted((repo / 'tasks').glob('*.md'))
-            for spec in specs:
-                task = spec.name[:2]
-                (repo / 'handoff' / f'{task}.md').write_text(
-                    'STATUS: READY\n## Изменения\n## Проверки\n## Ограничения\n## Дальше\n'
-                )
-                if task != '01':
-                    (acceptance / f'{task}.py').write_text(
-                        "import sys\nwith open('commands', 'a') as log:\n"
-                        f"    print('acceptance {task}', *sys.argv[1:], file=log)\n"
-                    )
-            task_cli = shutil.which('task')
-            fake_task = repo / 'task'
-            fake_task.write_text('#!/bin/sh\nprintf "task %s\\n" "$1" >> commands\n')
-            fake_task.chmod(0o700)
-            (repo / 'scripts/build.sh').write_text('echo "build $1" >> commands\n')
-            env = dict(os.environ, PATH=str(repo)+os.pathsep+os.environ['PATH'], TASK='next')
+            invoke, _ = self.driver_fixture(repo)
+            commands = repo / 'commands'
+            invoke('verify', 'TASK=39')
+            commands.unlink()
+            before = {p: p.read_bytes() for p in (repo / '.agent').rglob('*.json')}
+            for command in ('verify', 'verify-release'):
+                with self.subTest(command=command):
+                    output = invoke(command, 'TASKS=19,26', success=False)
+                    self.assertIn('task verify-regression', output)
+                    self.assertFalse(commands.exists())
+            for args in [(), ('TASKS=',), ('TASKS=10,',), ('TASKS=00',), ('TASKS=39,40',),
+                         ('TASKS=10,10',), ('TASKS=3',), ('TASKS=01, 02',), ('TASKS=10', 'TASK=19')]:
+                with self.subTest(args=args):
+                    invoke('verify-regression', *args, success=False)
+                    self.assertFalse(commands.exists())
+            for selection, expected in {
+                '01': ['task test-db'],
+                '02,14,17': ['acceptance 02', 'acceptance 14', 'acceptance 17'],
+                '03': ['task debug', 'acceptance 03'],
+                '05': ['task debug', 'acceptance 05'],
+                '09': ['task debug', 'task release', 'acceptance 09 --built'],
+                '19,26,39': ['build smoke', 'acceptance 19 --built', 'acceptance 26 --built', 'acceptance 39 --built'],
+                '01,03,05,07,09,10,20,39': [
+                    'task test-db', 'task debug', 'task release', 'build smoke',
+                    'acceptance 03 --quick-check', 'acceptance 05 --inbox-only', 'acceptance 07',
+                    'acceptance 09 --built', 'acceptance 10 --built', 'acceptance 20 --built',
+                    'acceptance 39 --built',
+                ],
+            }.items():
+                with self.subTest(selection=selection):
+                    invoke('verify-regression', f'TASKS={selection}')
+                    self.assertEqual(commands.read_text().splitlines(), expected)
+                    commands.unlink()
+            (repo / 'tests/acceptance/19.py').write_text('raise SystemExit(7)\n')
+            invoke('verify-regression', 'TASKS=02,19,39', success=False)
+            self.assertEqual(commands.read_text().splitlines(), ['build smoke', 'acceptance 02'])
+            self.assertEqual(before, {p: p.read_bytes() for p in (repo / '.agent').rglob('*.json')})
 
-            env.pop('TRACE_AGENT_ACTIVE', None)
-
-            def invoke(*args, success=True):
-                result = subprocess.run([task_cli, *args], cwd=repo, env=env, text=True, capture_output=True)
-                self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
-                return result.stdout + result.stderr
-
+    def test_targeted_and_release_plans(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            invoke, specs = self.driver_fixture(repo)
             commands = repo / 'commands'
             status = invoke('status')
             for spec in specs:
@@ -130,6 +177,9 @@ exit 1
                 '34': ['acceptance 34'],
                 '35': ['acceptance 35'],
                 '36': ['acceptance 36'],
+                '37': ['acceptance 37'],
+                '38': ['acceptance 38'],
+                '39': ['acceptance 39'],
             }.items():
                 with self.subTest(task=task):
                     self.assertIn(f'CHECKED {task}', invoke('verify', f'TASK={task}'))
@@ -137,7 +187,7 @@ exit 1
                     commands.unlink()
                     self.assertFalse((repo / f'.agent/{task}.json').exists())
                     self.assertIn(f'CHECKED {task}-', invoke('status'))
-            invoke('verify', 'TASK=37', success=False)
+            invoke('verify', 'TASK=40', success=False)
             invoke('verify-release', 'TASK=05', success=False)
             self.assertFalse(commands.exists())
 
@@ -176,7 +226,7 @@ exit 1
             expected = [f'task {step}' for step in ('check', 'doctor', 'test-db', 'test-go',
                                                     'test-swift', 'debug', 'release')]
             expected.append('build smoke')
-            for n in range(2, 37):
+            for n in range(2, 40):
                 option = {3: ' --quick-check', 5: ' --inbox-only'}.get(n, '')
                 if n >= 9 and n not in (14, 17):
                     option = ' --built'
@@ -191,13 +241,15 @@ exit 1
 
             # Never stamp a partial run or destroy the previous successful release evidence.
             before = {p: p.read_bytes() for p in (repo / '.agent').glob('*.json')}
-            (acceptance / '02.py').write_text('raise SystemExit(7)\n')
+            invoke('verify-regression', 'TASKS=10,19,26')
+            self.assertEqual(before, {p: p.read_bytes() for p in (repo / '.agent').rglob('*.json')})
+            (repo / 'tests/acceptance/02.py').write_text('raise SystemExit(7)\n')
             invoke('verify', 'TASK=02', success=False)
             self.assertIn('Начни с задачи 02.', invoke('prompt'))
             invoke('verify-release', success=False)
             self.assertEqual(before, {p: p.read_bytes() for p in (repo / '.agent').glob('*.json')})
-            (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/37-impeccable-workspace.md')
-            self.assertIn('Ожидались задачи 01–36', invoke('status', success=False))
+            (repo / 'tasks/25-impeccable-workspace.md').rename(repo / 'tasks/40-impeccable-workspace.md')
+            self.assertIn('Ожидались задачи 01–39', invoke('status', success=False))
 
 
 class SmokeRunner(unittest.TestCase):

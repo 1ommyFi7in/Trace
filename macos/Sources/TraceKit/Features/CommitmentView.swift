@@ -24,6 +24,8 @@ struct CommitmentView: View {
                     } else {
                         CommitmentList(snapshot: snapshot, model: model)
                     }
+                } else if model.loading && !model.saving {
+                    TraceSkeleton(label: "Загружаем договорённости").tracePanel()
                 }
             }
             .frame(maxWidth: 980, alignment: .leading)

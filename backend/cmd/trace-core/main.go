@@ -75,7 +75,7 @@ func run() bool {
 				engine, err = localpg.Start(requestCtx, resolved, bin)
 			}
 			if err != nil {
-				problem := &rpc.Error{Code: "LOCAL_UNAVAILABLE", Message: "Не удалось открыть встроенную базу. Закройте другие экземпляры Trace и проверьте свободное место.", Retryable: true}
+				problem := &rpc.Error{Code: "LOCAL_UNAVAILABLE", Message: "Не удалось открыть встроенную базу. Закройте другие экземпляры Orbit и проверьте свободное место.", Retryable: true}
 				if request.Method == "health" {
 					return map[string]any{"profile": profile, "connected": false, "error": problem}, nil, false
 				}

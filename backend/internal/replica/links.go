@@ -1,5 +1,20 @@
 package replica
 
+import (
+	"encoding/json"
+	"strings"
+
+	"local/trace/internal/store"
+)
+
+func growthLinks(r row) row {
+	var value row
+	if r != nil && json.Unmarshal(r["value"], &value) == nil {
+		return value
+	}
+	return nil
+}
+
 // A blocked row retains its own version on each side. Recheck both proposed
 // graphs until no additional row depends on a change that cannot be applied.
 func (p plan) guardLinks() {
@@ -21,6 +36,18 @@ func (p plan) guardLinks() {
 				if r == nil {
 					continue
 				}
+				before := c.before
+				isGrowth := k.table == "preferences" && strings.HasPrefix(k.id, store.GrowthPrefix)
+				if isGrowth {
+					r = growthLinks(r)
+					if r.text("personId") == "" {
+						block(c)
+						continue
+					}
+					for i := range before {
+						before[i] = growthLinks(before[i])
+					}
+				}
 				link := func(field, table string) {
 					id := r.text(field)
 					if id == "" {
@@ -37,10 +64,10 @@ func (p plan) guardLinks() {
 					if target.text("archived_at") != "" || (field == "parent_id" && string(r["private"]) == "false" && string(target["private"]) == "true") {
 						for i := range 2 {
 							old := dst.before[i]
-							if c.before[i].text(field) == id && old != nil &&
+							if before[i].text(field) == id && old != nil &&
 								old.text("archived_at") == target.text("archived_at") &&
 								string(old["private"]) == string(target["private"]) &&
-								(field != "parent_id" || string(c.before[i]["private"]) == string(r["private"])) {
+								(field != "parent_id" || string(before[i]["private"]) == string(r["private"])) {
 								return
 							}
 						}
@@ -48,6 +75,10 @@ func (p plan) guardLinks() {
 					}
 				}
 				switch k.table {
+				case "preferences":
+					if isGrowth {
+						link("personId", "people")
+					}
 				case "projects":
 					link("lead_id", "people")
 					if jira := string(r["jira_key"]); jira != "" && jira != "null" {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace PostgreSQL 17 development and recovery utilities. Python 3.9+."""
+"""Orbit PostgreSQL 17 development and recovery utilities. Python 3.9+."""
 import argparse, contextlib, datetime, fcntl, json, os, re, secrets
 import signal, socket, subprocess, sys, tempfile
 from pathlib import Path
@@ -306,11 +306,11 @@ class Cluster:
                 name = self.state()['database']
                 self.check_secrets()
                 if not self.compose('ps', '-a', '-q', 'db').strip():
-                    raise BlockingIOError('Контейнер отсутствует, завершите Trace для db-up')
+                    raise BlockingIOError('Контейнер отсутствует, завершите Orbit для db-up')
                 self.compose('up', '-d', '--no-recreate', '--wait', '--wait-timeout', '120', 'db')
                 schema, _ = self.verify_metadata(name)
                 if schema < len(self.registry):
-                    raise BlockingIOError('Для обновления схемы закройте Trace и повторите db-up')
+                    raise BlockingIOError('Для обновления схемы закройте Orbit и повторите db-up')
             else:
                 self.start()
 
@@ -406,5 +406,5 @@ def main(argv=None, *, cluster_factory=Cluster):
 if __name__=='__main__':
     os.umask(0o077)
     try: main()
-    except BlockingIOError: sys.exit('BUSY: Завершите Trace для обслуживания базы')
+    except BlockingIOError: sys.exit('BUSY: Завершите Orbit для обслуживания базы')
     except Exception as e: sys.exit(str(e))

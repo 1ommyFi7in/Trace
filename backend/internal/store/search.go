@@ -39,8 +39,8 @@ type SearchLink struct {
 }
 
 // SearchShared keeps filtering, ranking, snippets and keyset paging in PostgreSQL.
-func SearchShared(ctx context.Context, pool *pgxpool.Pool, query string, after *SearchKey, limit int, preview bool) ([]SearchItem, error) {
-	q := searchquery.Parse(query)
+func SearchShared(ctx context.Context, pool *pgxpool.Pool, query string, after *SearchKey, limit int, preview, includeGrowth bool) ([]SearchItem, error) {
+	q := searchquery.ParseWithGrowth(query, includeGrowth)
 	if q.Text == "" {
 		return []SearchItem{}, nil
 	}
@@ -54,7 +54,12 @@ func SearchShared(ctx context.Context, pool *pgxpool.Pool, query string, after *
 	// Plan against these values, so PostgreSQL can remove unused branches
 	// and choose an index for rare terms without a generic plan for all terms.
 	statement := sharedSearchSQL
-	if preview {
+	if includeGrowth && (q.Target == searchquery.All || q.Target == searchquery.Growth) {
+		statement = growthSearchSQL
+		if preview {
+			statement = growthSearchPreviewSQL
+		}
+	} else if preview {
 		statement = sharedSearchPreviewSQL
 	}
 	rows, err := pool.Query(ctx, statement, pgx.QueryExecModeExec,

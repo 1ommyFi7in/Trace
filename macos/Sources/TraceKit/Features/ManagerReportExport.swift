@@ -203,7 +203,7 @@ enum ManagerReportExport {
             context.beginPDFPage(nil)
             context.textMatrix = .identity
             CTFrameDraw(frame, context)
-            let footer = NSAttributedString(string: "Trace    /    \(number)", attributes: [
+            let footer = NSAttributedString(string: "Orbit    /    \(number)", attributes: [
                 .font: NSFont.systemFont(ofSize: 9, weight: .medium), .foregroundColor: blue,
             ])
             context.textPosition = CGPoint(x: 48, y: 29)

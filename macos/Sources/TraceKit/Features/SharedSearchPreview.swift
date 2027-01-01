@@ -8,6 +8,7 @@ extension SharedSearchItem {
         case .entry: "Открыть запись"
         case .person: "Открыть человека"
         case .project: "Открыть проект"
+        case .growth: "Подтвердить доступ"
         }
     }
 }

@@ -61,11 +61,12 @@ APP_FILES = (
 ) + tuple(f'Contents/Resources/ImportKit/{name}' for name in IMPORT_KIT) + tuple(
     f'Contents/Resources/Postgres/{name}' for name in PG_FILES
 )
-README = """# Установка Trace
+README = """# Установка Orbit
 
 Нужны macOS 14 или новее и Mac той же архитектуры, что указана в имени ZIP.
-Распакуйте ZIP, перенесите Trace.app в «Программы» и откройте его. Если обновляете Trace,
-сначала экспортируйте базу в прежней версии через ⌘3 и закройте её через ⌘Q.
+Если вы уже пользовались Trace или Orbit, сначала экспортируйте базу в прежней версии
+через ⌘3 и закройте её через ⌘Q. Распакуйте ZIP, перенесите Trace.app в «Программы»
+и откройте его. В меню приложение называется Orbit.
 Приложение подписано ad hoc. Если macOS блокирует запуск, проверьте источник
 и следуйте правилам вашей организации.
 
@@ -77,7 +78,7 @@ PostgreSQL 17 запускается из Trace.app. Обычные экраны
 Мастера импорта из Obsidian и саммари используют Python 3.9+.
 
 Если прежняя база находится в Docker, запустите Docker Desktop для первого переноса.
-Trace автоматически обменивается данными с локальной базой Docker, пока открыт.
+Orbit автоматически обменивается данными с локальной базой Docker, пока открыт.
 Для создания контейнера нужны Docker Compose v2 и Python 3.9+. Если образа ещё нет,
 Docker загрузит postgres:17-bookworm. Статус обмена виден внизу меню и по ⌘3.
 В обмен входят личные записи и вложения. При несовместимых правках сохранены обе
@@ -86,7 +87,7 @@ Docker загрузит postgres:17-bookworm. Статус обмена виде
 Для проверки нажмите ⌘N, введите заметку и сохраните её через ⌘Return.
 Чтобы переносить встречи, в «Календаре» нажмите «Apple Calendar» → «Подключить Apple Calendar».
 Выберите календарь, проверьте встречу и подтвердите перенос. Без разрешения macOS
-остальные возможности Trace останутся доступны.
+остальные возможности Orbit останутся доступны.
 
 Для переноса на другой Mac выберите «Экспорт базы…» на первом Mac и «Импорт базы…»
 на втором. Храните копию с личными записями и вложениями на зашифрованном носителе.
@@ -199,7 +200,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.version or args.metadata:
         version, build = read_version()
-        print(f'Trace {version} (сборка {build})' if args.version else f'{version} {build}')
+        print(f'Orbit {version} (сборка {build})' if args.version else f'{version} {build}')
     elif args.install_kit:
         install_kit(args.install_kit)
     elif args.dist:

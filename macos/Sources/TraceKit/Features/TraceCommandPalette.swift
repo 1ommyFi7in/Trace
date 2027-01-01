@@ -164,7 +164,7 @@ struct TraceCommandPalette: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: TraceSpacing.related) {
-                Text("Поиск по Trace")
+                Text("Поиск по Orbit")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
@@ -183,7 +183,7 @@ struct TraceCommandPalette: View {
                 Image(systemName: shared ? "magnifyingglass" : "command")
                     .foregroundStyle(shared ? controlInk : TraceTheme.muted)
                     .accessibilityHidden(true)
-                PaletteSearchField(query: query, placeholder: shared ? "Запись, человек или проект" : "Раздел или действие",
+                PaletteSearchField(query: query, placeholder: shared ? "Запись, человек, проект или заявка" : "Раздел или действие",
                                    focusRequest: focusRequest, move: move, submit: submit, cancel: { dismiss() })
                     .id(model.paletteMode)
                     .frame(height: 30)
@@ -229,7 +229,7 @@ struct TraceCommandPalette: View {
                             .traceAction()
                             .smokeRenderedLabel("shared-search-go-project:" + project.id.uuidString)
                     }
-                    if !split {
+                    if !split || card.type == .growth {
                         Button(card.openTitle, systemImage: "arrow.right") { open(card) }
                             .traceAction()
                             .smokeRenderedLabel("shared-search-open:" + card.marker)
@@ -287,13 +287,13 @@ struct TraceCommandPalette: View {
             if split {
                 HStack(spacing: TraceSpacing.related) {
                     results
-                    if let source { preview(source).frame(width: 300) }
+                    if let source, source.type != .growth { preview(source).frame(width: 300) }
                 }
                 .padding(.horizontal, Self.headerInset)
             } else {
                 VStack(spacing: TraceSpacing.inline) {
                     results
-                    if let source { preview(source).frame(height: availableSize.height < 440 ? 100 : 112) }
+                    if let source, source.type != .growth { preview(source).frame(height: availableSize.height < 440 ? 100 : 112) }
                 }
                 .padding(.horizontal, Self.headerInset)
             }
@@ -386,19 +386,20 @@ struct TraceCommandPalette: View {
             .smokeRenderedLabel("palette-commands-empty")
         } else if search.unsupported {
             ContentUnavailableView("Общий поиск недоступен", systemImage: "magnifyingglass",
-                                   description: Text("Обновите Trace, чтобы включить общий поиск. Команды доступны."))
+                                   description: Text("Обновите Orbit, чтобы включить общий поиск. Команды доступны."))
         } else if search.scope == nil {
             ContentUnavailableView("Нет подключения", systemImage: "externaldrive.badge.exclamationmark",
                                    description: Text("Подключитесь к рабочей базе, чтобы искать в общих данных."))
         } else if search.loading {
-            ProgressView("Поиск…").controlSize(.small)
+            TraceSkeleton(label: "Ищем совпадения", rows: 3)
+                .padding(.horizontal, Self.headerInset)
         } else if search.queryTooLong {
             ContentUnavailableView("Слишком длинный запрос", systemImage: "text.magnifyingglass",
                                    description: Text("Сократите запрос до 160 символов."))
         } else if SharedSearchFilter.removingLeadingFilter(search.query).isEmpty {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 Text("Что можно найти").font(.headline)
-                Text("Имена и роли людей, проекты, ключи Jira и текст общих записей.")
+                Text("Имена и роли людей, проекты, ключи Jira, общие записи и заявки на Т-Рост.")
                     .foregroundStyle(TraceTheme.muted)
                 Text("тип:встреча \"запуск проекта\" -черновик")
                     .font(.system(.body, design: .monospaced))
@@ -428,6 +429,10 @@ struct TraceCommandPalette: View {
         case .result(let item):
             let id = item.id.uuidString
             searchRow(item, selected: selected, related: false) {
+                if item.type == .growth {
+                    open(item)
+                    return
+                }
                 selection = index
                 selectedLink = nil
                 focusRequest += 1
@@ -435,6 +440,7 @@ struct TraceCommandPalette: View {
                 .accessibilityIdentifier("shared-search-row:" + id)
                 .smokeRenderedLabel("shared-search-row:" + id)
                 .smokeRenderedLabel("shared-search-type:" + id + ":" + item.type.rawValue)
+                .smokeRenderedLabel(item.type == .growth ? "growth-locked-" + id : nil)
                 .smokeRenderedLabel(selected ? "shared-search-selected:" + id : "")
         case .more:
             paletteRow(row, title: "Показать ещё", symbol: "ellipsis", tint: controlInk, selected: selected)
@@ -459,7 +465,7 @@ struct TraceCommandPalette: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.title + ", " + item.context)
-        .accessibilityHint("Показать предпросмотр")
+        .accessibilityHint(item.type == .growth ? "Открыть после подтверждения через Touch ID или пароль Mac" : "Показать предпросмотр")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityIdentifier("shared-search-item:" + item.marker)
     }
@@ -630,6 +636,7 @@ extension SharedSearchItem {
         case .person: ("Человек", "person.crop.circle", TraceTheme.tint(for: .people))
         case .project: ("Проект", "folder", TraceTheme.tint(for: .projects))
         case .entry: EntryPresentation.presentation(kind)
+        case .growth: ("Заблокировано", "lock.fill", TraceTheme.muted)
         }
     }
 

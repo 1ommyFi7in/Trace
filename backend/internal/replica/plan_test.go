@@ -118,3 +118,36 @@ func TestDeleteAgainstNewReference(t *testing.T) {
 		t.Fatal("deletion must not drop a new owner or restore the deleted record")
 	}
 }
+
+func TestGrowthLinkConflicts(t *testing.T) {
+	person := key{"people", "p"}
+	x, y := key{"projects", "x"}, key{"projects", "y"}
+	request := key{"preferences", "system.growth.v1.g"}
+	active := sample(`{"name":"test","archived_at":null}`)
+	project := sample(`{"jira_key":"ABC"}`)
+	base := baselineOf(snapshot{person: active})
+	growth := sample(`{"value":{"id":"g","personId":"p","revision":1}}`)
+	t.Run("independent jira collision", func(t *testing.T) {
+		p := reconcile(snapshot{person: active, x: project, request: growth}, snapshot{person: active, y: project}, base)
+		if !p[x].blocked() || !p[y].blocked() || p[request].blocked() || p[person].blocked() ||
+			!equal(p[request].after(0), growth) || !equal(p[request].after(1), growth) {
+			t.Fatal("a project conflict must not block an independent request")
+		}
+	})
+	t.Run("concurrent archive", func(t *testing.T) {
+		archived := changed(active, `{"archived_at":"2031-02-20"}`)
+		p := reconcile(snapshot{person: archived}, snapshot{person: active, request: growth}, base)
+		if !p[person].blocked() || !p[request].blocked() || p[request].after(0) != nil ||
+			!equal(p[request].after(1), growth) || !equal(p[person].after(1), active) {
+			t.Fatal("a new request must not be linked to a concurrently archived person")
+		}
+	})
+	t.Run("existing link", func(t *testing.T) {
+		archived := changed(active, `{"archived_at":"2031-02-20"}`)
+		p := reconcile(snapshot{person: archived, request: growth}, snapshot{person: active, request: growth},
+			baselineOf(snapshot{person: active, request: growth}))
+		if p.conflicts() != 0 || !equal(p[person].after(1), archived) {
+			t.Fatal("an existing relationship must survive archival")
+		}
+	})
+}

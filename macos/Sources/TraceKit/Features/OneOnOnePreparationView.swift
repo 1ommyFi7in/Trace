@@ -72,7 +72,7 @@ struct OneOnOnePreparationView: View {
                     TraceNotice(message: error)
                     Button("Повторить") { retry += 1 }.traceAction()
                 } else {
-                    ProgressView("Собираем общие записи…").controlSize(.small)
+                    TraceSkeleton(label: "Собираем общие записи").tracePanel()
                 }
             }
             .frame(maxWidth: TraceSpacing.readingWidth, alignment: .leading)

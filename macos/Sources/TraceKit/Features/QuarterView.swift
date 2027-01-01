@@ -97,7 +97,10 @@ struct QuarterView: View {
                     .help("Для одного отчёта можно выбрать до 100 записей.")
             }
             .padding([.horizontal, .top], TraceSpacing.panel)
-            if model.rows.isEmpty && !model.busy {
+            if model.rows.isEmpty && model.busy {
+                TraceSkeleton(label: "Загружаем записи", rows: 3)
+                    .padding(TraceSpacing.panel)
+            } else if model.rows.isEmpty {
                 ContentUnavailableView("Нет записей за этот период", systemImage: "calendar",
                                        description: Text("Выберите другой период или измените фильтры."))
             } else {
@@ -156,7 +159,7 @@ struct QuarterView: View {
     @ViewBuilder private var previewPanel: some View {
         if let preview = model.preview {
             report(preview)
-        } else if model.busy {
+        } else if model.busy && !model.rows.isEmpty {
             ProgressView("Загрузка данных…")
         } else {
             ContentUnavailableView("Предпросмотр", systemImage: "doc.text",

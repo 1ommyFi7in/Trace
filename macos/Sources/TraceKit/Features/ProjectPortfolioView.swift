@@ -56,8 +56,8 @@ struct ProjectPortfolioView: View {
                     Button("Повторить") { attempt += 1 }
                         .smokeRenderedLabel("portfolio-retry")
                 } else {
-                    ProgressView("Загружаем проекты и поручения…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    TraceSkeleton(label: "Загружаем проекты и поручения")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }

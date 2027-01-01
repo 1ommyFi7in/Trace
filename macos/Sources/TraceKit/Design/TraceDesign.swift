@@ -443,6 +443,7 @@ enum TraceTheme {
         case .projects: ocean
         case .meetings: .pink
         case .quarter: .cyan
+        case .growth: ocean
         case .personal: .purple
         case .transfer: ocean
         case .settings: .secondary

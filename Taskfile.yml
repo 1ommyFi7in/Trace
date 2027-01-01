@@ -3,6 +3,7 @@ version: '3'
 # A global TASK overrides Task's built-in target name for the ticket selector.
 vars:
   TASK: '{{env "TASK" | default "next"}}'
+  TASKS: '{{env "TASKS"}}'
   PROFILE: '{{env "PROFILE" | default "dev"}}'
   ENGINE: '{{env "ENGINE" | default "codex"}}'
   COUNT: '{{env "COUNT" | default "1"}}'
@@ -17,7 +18,7 @@ tasks:
   help:
     silent: true
     cmds:
-      - echo 'task [build | release] | version | dist | debug | dev | run | doctor | check | status | prompt | agent | verify TASK=NN | verify-release | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | clean'
+      - echo 'task [build | release] | version | dist | debug | dev | run | doctor | check | status | prompt | agent | verify TASK=NN | verify-regression TASKS=10,19,26 | verify-release | db-up | db-stop | db-status | backup | restore | rollback | test-db | test-go | test-swift | test | clean'
   version:
     silent: true
     cmds:
@@ -115,12 +116,17 @@ tasks:
     desc: Проверить один сценарий (TASK=NN) без записи PASS
     silent: true
     cmds:
-      - TASK={{.TASK | shellQuote}} python3 scripts/agent.py verify
-  verify-release:
-    desc: Проверить все сценарии один раз перед выпуском и записать PASS
+      - TASK={{.TASK | shellQuote}} TASKS={{.TASKS | shellQuote}} python3 scripts/agent.py verify
+  verify-regression:
+    desc: Проверить выбранные по рискам сценарии (TASKS=10,19,26) без изменения меток. См. docs/TESTING.md
     silent: true
     cmds:
-      - TASK={{.TASK | shellQuote}} python3 scripts/agent.py verify --release
+      - TASK={{.TASK | shellQuote}} TASKS={{.TASKS | shellQuote}} python3 scripts/agent.py verify-regression
+  verify-release:
+    desc: По отдельному запросу проверить все сценарии перед выпуском и записать PASS. См. docs/TESTING.md
+    silent: true
+    cmds:
+      - TASK={{.TASK | shellQuote}} TASKS={{.TASKS | shellQuote}} python3 scripts/agent.py verify --release
   agent:
     silent: true
     cmds:

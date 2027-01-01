@@ -78,7 +78,7 @@ struct ReleaseSmokeHarness {
 
     private var isProductScenario: Bool {
         offlineDirectory != nil ||
-        ["glass-navigation", "control-accent", "commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
+        ["glass-navigation", "control-accent", "growth", "transfer-spacing", "commitments", "one-to-one", "meeting-analysis", "precise-meeting-analysis", "project-health", "manager-reports", "apple-calendar"].contains(fixture.phase)
     }
     private var isWorkspaceScenario: Bool {
         (isProductScenario || ["work-tools", "planning-tools", "daily-workspace", "glass-workspace"].contains(fixture.phase))
@@ -143,7 +143,7 @@ struct ReleaseSmokeHarness {
             "TRACE_TEST_PORT": String(fixture.port),
         ]
         if fixture.phase == "docker" { environment["TRACE_TEST_DOCKER_UNAVAILABLE"] = "1" }
-        if fixture.phase == "control-accent" { environment["TRACE_TEST_NATIVE"] = "1" }
+        if ["control-accent", "growth", "transfer-spacing"].contains(fixture.phase) { environment["TRACE_TEST_NATIVE"] = "1" }
         self.environment = environment
         self.root = root
         self.fixture = fixture
@@ -164,7 +164,7 @@ struct ReleaseSmokeHarness {
             }
             let window = try await wait("workspace_window") {
                 NSApplication.shared.windows.first(where: {
-                    $0.isVisible && ["Обзор", "Trace"].contains($0.title)
+                    $0.isVisible && ["Обзор", "Orbit"].contains($0.title)
                 })
             }
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -302,6 +302,10 @@ struct ReleaseSmokeHarness {
                         snapshot = try await glassNavigation(model: model, window: window)
                     } else if fixture.phase == "control-accent" {
                         snapshot = try await controlAccent(model: model, window: window, directory: root)
+                    } else if fixture.phase == "growth" {
+                        snapshot = try await growth(model: model, window: window)
+                    } else if fixture.phase == "transfer-spacing" {
+                        snapshot = try await transferSpacing(model: model, window: window)
                     } else if offlineDirectory != nil {
                         snapshot = try await offlineScenario(phase: fixture.phase, window: window)
                     } else if fixture.phase == "apple-calendar" {
@@ -903,7 +907,7 @@ struct ReleaseSmokeHarness {
         window.close()
         try route(.overview)
         let reopened = try await wait("menu_reopens_workspace") {
-            NSApp.windows.first { $0.isVisible && ["Обзор", "Trace"].contains($0.title) }
+            NSApp.windows.first { $0.isVisible && ["Обзор", "Orbit"].contains($0.title) }
         }
         reopened.setContentSize(NSSize(width: 690, height: 690))
         model.appearance = .dark
@@ -1565,7 +1569,8 @@ struct ReleaseSmokeHarness {
         #if compiler(>=5.10)
         if (isProductScenario || ["source", "destination", "layout", "usability", "macos-layout", "reminders", "focus-markdown", "adaptive-workspace", "shared-search", "patch20", "workspace-design", "smart-input", "project-summary", "work-tools", "planning-tools", "daily-workspace", "glass-workspace", "schema-upgrade"].contains(fixture.phase)), #available(macOS 14.4, *) {
             try await Task.sleep(for: .milliseconds(480))
-            image = NSBitmapImageRep(cgImage: try await captureOwnWindow(window, name: name))
+            let target = fixture.phase == "growth" ? window.sheetParent ?? window : window
+            image = NSBitmapImageRep(cgImage: try await captureOwnWindow(target, name: name))
         } else {
             image = try bitmap(window)
         }

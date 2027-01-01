@@ -11,9 +11,9 @@ case "$architecture" in
   *) echo "Unsupported macOS architecture: $architecture" >&2; exit 2 ;;
 esac
 case "$mode" in
-  debug) name="Trace Dev"; bid=local.trace.dev; profile=dev; go_tags=tracedev ;;
-  release) name=Trace; bid=local.trace; profile=prod; go_tags= ;;
-  smoke) name="Trace Smoke"; bid=local.trace.smoke; profile=test; go_tags=tracetest ;;
+  debug) name="Trace Dev"; display_name="Orbit Dev"; bid=local.trace.dev; profile=dev; go_tags=tracedev ;;
+  release) name=Trace; display_name=Orbit; bid=local.trace; profile=prod; go_tags= ;;
+  smoke) name="Trace Smoke"; display_name="Orbit Smoke"; bid=local.trace.smoke; profile=test; go_tags=tracetest ;;
   *) exit 2 ;;
 esac
 export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -63,7 +63,8 @@ cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>$name</string>
+<key>CFBundleName</key><string>$display_name</string>
+<key>CFBundleDisplayName</key><string>$display_name</string>
 <key>CFBundleIdentifier</key><string>$bid</string>
 <key>CFBundleExecutable</key><string>Trace</string>
 <key>CFBundleIconFile</key><string>Trace.icns</string>
@@ -73,7 +74,7 @@ cat > "$contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSCalendarsFullAccessUsageDescription</key><string>Чтобы показать события выбранного календаря и по вашему подтверждению переносить встречи между Trace и Календарём Apple.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Чтобы показать события выбранного календаря и по вашему подтверждению переносить встречи между Orbit и Календарём Apple.</string>
 <key>UTExportedTypeDeclarations</key>
 <array><dict>
   <key>UTTypeIdentifier</key><string>local.trace.backup</string>

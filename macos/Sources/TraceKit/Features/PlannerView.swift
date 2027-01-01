@@ -36,7 +36,7 @@ struct PlannerView: View {
                         TraceNotice(message: error)
                         Button("Повторить", action: refresh).traceAction().smokeRenderedLabel("planner-retry")
                     case .loading:
-                        ProgressView("Загружаем поручения…")
+                        TraceSkeleton(label: "Загружаем поручения").tracePanel()
                     }
                 }
                 .padding(padding)

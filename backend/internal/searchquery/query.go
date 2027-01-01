@@ -13,6 +13,7 @@ const (
 	Person
 	Project
 	Entry
+	Growth
 )
 
 type Query struct {
@@ -42,6 +43,10 @@ var filters = map[string]Query{
 // Parse expects a trimmed, lowercased string. An empty Text denotes an
 // empty result, including filters and exclusions without a positive term.
 func Parse(input string) Query {
+	return ParseWithGrowth(input, false)
+}
+
+func ParseWithGrowth(input string, includeGrowth bool) Query {
 	var q Query
 	var words []string
 	plain := true
@@ -49,13 +54,16 @@ func Parse(input string) Query {
 	for inputPart := input; inputPart != ""; {
 		token, rest, quoted, negative := nextToken(inputPart)
 		inputPart = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		filter := filters[token]
+		if includeGrowth && token == "тип:заявка" {
+			filter.Target = Growth
+		}
 		switch {
 		case negative:
 			q.Exclude = append(q.Exclude, token)
 		case quoted:
 			q.Phrases = append(q.Phrases, token)
-		case filters[token].Target != All:
-			filter := filters[token]
+		case filter.Target != All:
 			if q.Target != All && (filter.Target != q.Target || filter.Kind != q.Kind) {
 				return Query{}
 			}

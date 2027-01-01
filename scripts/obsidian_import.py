@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and apply a local Obsidian import using the Trace storage profile."""
+"""Prepare and apply a local Obsidian import using the Orbit storage profile."""
 
 import argparse
 import contextlib
@@ -346,7 +346,7 @@ def run_cli(argv=None, *, cluster_factory=Cluster):
     try:
         result = main(argv, cluster_factory=cluster_factory)
     except BlockingIOError:
-        print('BUSY: завершите Trace для обслуживания базы.', file=sys.stderr)
+        print('BUSY: завершите Orbit для обслуживания базы.', file=sys.stderr)
         return 1
     except ImportFailure as error:
         print(error, file=sys.stderr)

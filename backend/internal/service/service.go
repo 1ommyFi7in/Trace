@@ -106,6 +106,8 @@ func storageHandler(method string) func(*Service, context.Context, rpc.Request) 
 	case "people.list", "people.get", "people.create", "people.update", "people.archive",
 		"projects.list", "projects.get", "projects.create", "projects.update", "projects.archive", "projects.summary":
 		return (*Service).directory
+	case "growth.list", "growth.save":
+		return (*Service).growth
 	case "entries.parse":
 		return func(s *Service, ctx context.Context, request rpc.Request) (any, *rpc.Error, bool) {
 			result, err := s.parseEntry(ctx, request.Params)
@@ -189,7 +191,7 @@ func (s *Service) health(ctx context.Context) healthResult {
 		case errors.Is(err, config.ErrPassword):
 			problem.Message = "Локальный пароль отсутствует или недействителен"
 		case errors.Is(err, errLegacySchema):
-			problem = rpc.Error{Code: "DB_UPGRADE_REQUIRED", Message: "Для этой базы доступно обновление. Перед обновлением Trace сохранит резервную копию."}
+			problem = rpc.Error{Code: "DB_UPGRADE_REQUIRED", Message: "Для этой базы доступно обновление. Перед обновлением Orbit сохранит резервную копию."}
 		case errors.Is(err, store.ErrSchema):
 			problem = rpc.Error{Code: "INCOMPATIBLE_SCHEMA", Message: "Несовместимая схема базы"}
 		}

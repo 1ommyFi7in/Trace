@@ -84,7 +84,7 @@ struct AppleCalendarView: View {
                 Label("Доступ к календарям закрыт", systemImage: "lock")
                     .smokeRenderedLabel("apple-denied")
                     .font(.headline)
-                Text("В Системных настройках откройте «Конфиденциальность и безопасность» → «Календари». Разрешите Trace полный доступ и повторите подключение.")
+                Text("В Системных настройках откройте «Конфиденциальность и безопасность» → «Календари». Разрешите Orbit полный доступ и повторите подключение.")
             } else {
                 Label("Перенос встреч по одной", systemImage: "arrow.left.arrow.right")
                     .font(.headline)
@@ -105,7 +105,7 @@ struct AppleCalendarView: View {
             Text("Выберите календарь")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text("Trace прочитает события за месяц только из выбранного календаря.")
+            Text("Orbit прочитает события за месяц только из выбранного календаря.")
                 .font(.callout).foregroundStyle(TraceTheme.muted)
             if model.sources.isEmpty && !model.busy {
                 Text("Доступных календарей нет.")
@@ -165,7 +165,7 @@ struct AppleCalendarView: View {
 
     @ViewBuilder private func transfers(_ selected: AppleCalendarSource) -> some View {
         TraceChoiceRow {
-            Button("В Trace · \(model.incoming.count)", systemImage: "arrow.down.circle") { incoming = true }
+            Button("В Orbit · \(model.incoming.count)", systemImage: "arrow.down.circle") { incoming = true }
                 .traceAction(primary: incoming)
                 .accessibilityAddTraits(incoming ? .isSelected : [])
                 .smokeRenderedLabel("apple-incoming")
@@ -179,7 +179,7 @@ struct AppleCalendarView: View {
                   systemImage: "lock")
                 .foregroundStyle(TraceTheme.muted)
         } else if rows.isEmpty {
-            Text(incoming ? "За этот месяц нет событий для переноса в Trace." :
+            Text(incoming ? "За этот месяц нет событий для переноса в Orbit." :
                 "За этот месяц нет общих встреч для переноса в Apple Calendar.")
                 .foregroundStyle(TraceTheme.muted)
         } else {
@@ -209,7 +209,7 @@ struct AppleCalendarView: View {
     }
 
     @ViewBuilder private func confirmation(_ row: AppleTransfer, source: AppleCalendarSource) -> some View {
-        let destination = incoming ? "«\(source.title)» → общие встречи Trace" : "Trace → «\(source.title)» в Apple Calendar"
+        let destination = incoming ? "«\(source.title)» → общие встречи Orbit" : "Orbit → «\(source.title)» в Apple Calendar"
         ScrollView {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 Label(destination, systemImage: incoming ? "arrow.down.circle" : "arrow.up.circle")

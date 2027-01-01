@@ -32,3 +32,16 @@ func TestParse(t *testing.T) {
 		})
 	}
 }
+
+func TestParseGrowth(t *testing.T) {
+	const input = "тип:заявка план -отмена"
+	if got := Parse(input); got.Target != All || got.Text != "тип:заявка план" {
+		t.Fatalf("legacy literal changed: %#v", got)
+	}
+	if got := ParseWithGrowth(input, true); got.Target != Growth || got.Text != "план" || !reflect.DeepEqual(got.Exclude, []string{"отмена"}) {
+		t.Fatalf("growth filter: %#v", got)
+	}
+	if got := ParseWithGrowth("тип:заявка тип:запись план", true); got.Text != "" {
+		t.Fatalf("conflicting filters: %#v", got)
+	}
+}

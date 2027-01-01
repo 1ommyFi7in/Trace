@@ -33,6 +33,8 @@ func TestParseSearch(t *testing.T) {
 		{"unsupported filter", `{"query":"x","private":true}`, "", 0},
 		{"null preview", `{"query":"x","preview":null}`, "", 0},
 		{"string preview", `{"query":"x","preview":"true"}`, "", 0},
+		{"null growth", `{"query":"x","includeGrowth":null}`, "", 0},
+		{"string growth", `{"query":"x","includeGrowth":"true"}`, "", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			params, ok := rpc.Object(json.RawMessage(tt.input))
@@ -48,6 +50,16 @@ func TestParseSearch(t *testing.T) {
 				t.Fatalf("unexpected parsed parameters: %+v, %v", input, err)
 			}
 		})
+	}
+}
+
+func TestSearchGrowthOptIn(t *testing.T) {
+	for _, raw := range []string{`{"query":"x"}`, `{"query":"x","includeGrowth":false}`, `{"query":"x","includeGrowth":true}`} {
+		params, _ := rpc.Object(json.RawMessage(raw))
+		input, err := parseSearch(params)
+		if err != nil || input.IncludeGrowth != strings.Contains(raw, "true") {
+			t.Fatalf("unexpected growth option for %s: %+v, %v", raw, input, err)
+		}
 	}
 }
 
@@ -92,6 +104,10 @@ func TestSearchCursorScopeAndLifetime(t *testing.T) {
 	}
 	if err := request("другой", cursor); !errors.Is(err, store.ErrEntryInvalid) {
 		t.Fatalf("cursor accepted for a different query: %v", err)
+	}
+	params, _ := rpc.Object(json.RawMessage(`{"query":"ёж","includeGrowth":true,"cursor":"` + cursor + `"}`))
+	if _, err := service.sharedSearch(context.Background(), params); !errors.Is(err, store.ErrEntryInvalid) {
+		t.Fatalf("cursor accepted for a different growth scope: %v", err)
 	}
 	snapshot := service.searchCursors[cursor]
 	snapshot.expires = time.Now().Add(-time.Minute)

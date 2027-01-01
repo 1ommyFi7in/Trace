@@ -401,7 +401,7 @@ struct MeetingCalendarView: View {
                 if case .unavailable(let message) = model.connection {
                     WorkspaceConnectionRecovery(model: model, message: message, dataID: "calendar-open-data")
                 } else if source.scope == nil {
-                    ProgressView("Открываем хранилище…").controlSize(.small)
+                    TraceSkeleton(label: "Открываем хранилище", rows: 2)
                 } else if case .failed(let error) = current?.state {
                     TraceNotice(message: error)
                     Button("Повторить") { retry += 1 }.traceAction()
@@ -417,7 +417,7 @@ struct MeetingCalendarView: View {
                         Text("Встреч на этот день нет").foregroundStyle(TraceTheme.muted)
                     }
                 } else {
-                    ProgressView("Загружаем встречи…").controlSize(.small)
+                    TraceSkeleton(label: "Загружаем встречи", rows: 2)
                 }
             }
             .tracePanel()

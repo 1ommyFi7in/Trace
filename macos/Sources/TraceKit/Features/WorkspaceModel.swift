@@ -6,13 +6,13 @@ public enum WorkspaceDataAction: Equatable, Sendable {
 }
 
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
-    case overview, inbox, focus, planner, calendar, people, projects, meetings, quarter, personal, transfer, settings
+    case overview, inbox, focus, planner, calendar, people, projects, meetings, growth, quarter, personal, transfer, settings
 
     public var id: Self { self }
 
     public static let commonGroups: [[Self]] = [
         [.overview, .inbox, .focus, .planner, .calendar],
-        [.people, .projects, .meetings, .quarter],
+        [.people, .projects, .meetings, .growth, .quarter],
         [.transfer, .settings],
     ]
 
@@ -52,6 +52,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .projects: "Проекты"
         case .meetings: "Повестки встреч"
         case .quarter: "Итоги и отчёты"
+        case .growth: "Заявки на Т-Рост"
         case .personal: "Личное"
         case .transfer: "Импорт и экспорт"
         case .settings: "Настройки"
@@ -69,6 +70,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .people: "Карточки людей и связанные записи"
         case .projects: "Участники, решения и открытые вопросы"
         case .quarter: "Собрать отчёт по выбранным записям"
+        case .growth: "Подготовить повышение и проверить статус заявки"
         case .personal: "Личные заметки, встречи и итоги"
         case .transfer: "Копии базы, импорт саммари и заметок Obsidian"
         case .settings: "Оформление, сочетания клавиш и напоминания"
@@ -86,6 +88,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
         case .projects: "folder"
         case .meetings: "text.bubble"
         case .quarter: "doc.text"
+        case .growth: "chart.line.uptrend.xyaxis"
         case .personal: "lock"
         case .transfer: "cylinder"
         case .settings: "slider.horizontal.3"
@@ -164,6 +167,8 @@ public final class WorkspaceModel {
             if section != .transfer { dataAction = nil }
             navigationEpoch += 1
             if oldSection == .overview || oldSection == nil { overview.hide() }
+            if oldSection == .growth { growth.leaveSection() }
+            if section == .growth { growth.requestAccess() }
             if oldSection == .personal { resetPersonal() }
         }
     }
@@ -206,6 +211,18 @@ public final class WorkspaceModel {
     private(set) var personalOpen = false
     #if TRACE_RELEASE_SMOKE
     public var smokeAccessibility = false
+    public var smokeApproveGrowth: Bool {
+        get { growth.smokeApproved }
+        set { growth.smokeApproved = newValue }
+    }
+    public var smokeGrowthEditorID: UUID? { growth.editor?.id }
+    public var smokeGrowthAuthenticated: Bool { growth.authenticated }
+    public func smokeAdvanceGrowthTime(seconds: Int) { growth.advanceTime(seconds: seconds) }
+    public var smokeHoldGrowthLoading: Bool {
+        get { growth.smokeHoldLoading }
+        set { growth.smokeHoldLoading = newValue }
+    }
+    public var smokeGrowthDenied: Bool { !growth.authenticated && !growth.checking && growth.error != nil }
     #endif
     public private(set) var connection: Connection = .waiting {
         didSet { updateSearchScope() }
@@ -252,6 +269,7 @@ public final class WorkspaceModel {
     let projects: DirectoryModel
     let meetings: MeetingModel
     let quarter: QuarterModel
+    let growth: GrowthModel
     let personal: PersonalModel
     let personalMeetings: MeetingModel
     let personalQuarter: QuarterModel
@@ -287,6 +305,8 @@ public final class WorkspaceModel {
 
     private func updateSearchScope() {
         sharedSearch.setScope(sharedSearchScope)
+        growth.setScope(sharedSearchScope, checking: isChecking && !switchingDatabase,
+                        resumeSection: section == .growth)
         capture.setContext(scope: sharedSearchScope, timeZone: focus.calendarZone.identifier)
     }
     private var lastAutomaticCheck: Date?
@@ -306,6 +326,7 @@ public final class WorkspaceModel {
         self.projects = DirectoryModel(kind: .projects, client: client)
         self.meetings = MeetingModel(client: client, isPrivate: false)
         self.quarter = QuarterModel(client: client, isPrivate: false)
+        self.growth = GrowthModel(client: client)
         self.personal = PersonalModel(client: client)
         self.personalMeetings = MeetingModel(client: client, isPrivate: true)
         self.personalQuarter = QuarterModel(client: client, isPrivate: true)
@@ -338,6 +359,7 @@ public final class WorkspaceModel {
 
     public var canRefresh: Bool {
         !closing && !offline.isSyncing && !isChecking && !transfer.busy && !importBusy && !planner.saving && !inbox.batchBusy
+            && growth.editor == nil
     }
 
     public var isChecking: Bool {
@@ -404,7 +426,7 @@ public final class WorkspaceModel {
         } catch is CancellationError {
             if !closing { connection = .waiting }
         } catch let error as CoreClientError {
-            if !closing { connection = .unavailable(error.errorDescription ?? "Компонент Trace недоступен.") }
+            if !closing { connection = .unavailable(error.errorDescription ?? "Компонент Orbit недоступен.") }
         } catch {
             if !closing { connection = .unavailable("Не удалось проверить подключение к хранилищу.") }
         }
@@ -469,6 +491,7 @@ public final class WorkspaceModel {
                         case .personal where personalOpen:
                             await personal.loadPeople()
                             await personal.load()
+                        case .growth where growth.editor == nil: await growth.load()
                         case .quarter: await quarter.refresh()
                         default: break
                         }
@@ -544,6 +567,7 @@ public final class WorkspaceModel {
         projects.reset()
         meetings.reset()
         quarter.reset()
+        growth.lock(leave: true)
         resetPersonal()
     }
 
@@ -764,6 +788,10 @@ public final class WorkspaceModel {
     }
 
     public func closePersonal() {
+        if section == .growth {
+            growth.lock(leave: true)
+            section = .overview
+        }
         if section == .personal {
             section = .overview
         } else {
@@ -798,6 +826,15 @@ public final class WorkspaceModel {
             ? EntryOrigin(section: source, entryID: destination.id) : nil
         detailReveal += 1
         section = .inbox
+    }
+
+    func openLinkedGrowth(_ id: UUID, scope: SharedSearchScope) {
+        guard !closing, !switchingDatabase, !importBusy, !inbox.batchBusy, !planner.saving,
+              scope == sharedSearchScope else { return }
+        navigationEpoch += 1
+        section = .growth
+        guard section == .growth else { return }
+        growth.requestAccess(to: id)
     }
 
     func openLinkedPerson(_ id: UUID, scope: SharedSearchScope? = nil) async {
@@ -877,6 +914,11 @@ public final class WorkspaceModel {
         workspaceWindow = window
     }
 
+    func workspaceWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === workspaceWindow else { return }
+        growth.lock(leave: true)
+    }
+
     public func trackWorkspaceResponder(_ window: NSWindow) {
         guard window === workspaceWindow else { return }
         workspaceEditingText = (window.firstResponder as? NSTextView)?.isEditable == true
@@ -906,6 +948,7 @@ public final class WorkspaceModel {
         linkedEntryOrigin = nil
         navigationHistory.clear()
         planner.reset()
+        growth.lock(leave: true)
         resetPersonal()
         overview.reset()
         hotKey.close()

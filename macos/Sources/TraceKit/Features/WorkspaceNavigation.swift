@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct WorkspaceSidebarLayout {
@@ -15,7 +16,7 @@ struct WorkspaceSidebarLayout {
         showsSearch = height >= 450
         showsStorage = height >= 515
         // At the minimum window height the native toolbar leaves about 328 points.
-        compactRowHeight = min(28, max(24, floor((height - 80) / CGFloat(rowCount))))
+        compactRowHeight = min(28, max(24, floor((height - (showsSearch ? 80 : 36)) / CGFloat(rowCount))))
     }
 }
 
@@ -58,11 +59,10 @@ struct WorkspaceNavigation: View {
                 .padding(.bottom, 8)
             } else if rail {
                 if height > 440 {
-                    Image(systemName: "link")
-                        .font(.system(size: 16, weight: .semibold))
+                    appIcon(size: 30)
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
-                        .accessibilityLabel("Trace")
+                        .accessibilityLabel("Orbit")
                         .padding(.bottom, 10)
                 }
             } else {
@@ -113,8 +113,8 @@ struct WorkspaceNavigation: View {
     private func sectionList(_ layout: WorkspaceSidebarLayout) -> some View {
         let sections = groups
         let grouped = !rail && (layout.showsGroups || isMenu)
-        let rowHeight: CGFloat = rail ? min(33, max(23, floor((height - 93) / 12)))
-                                    : (isMenu ? 22 : (grouped ? 33 : layout.compactRowHeight))
+        let rowHeight: CGFloat = rail ? min(33, max(23, floor((height - 93) / CGFloat(WorkspaceSection.allCases.count))))
+                                    : (isMenu ? 20 : (grouped ? 33 : layout.compactRowHeight))
         return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -148,14 +148,17 @@ struct WorkspaceNavigation: View {
         }
     }
 
+    private func appIcon(size: CGFloat) -> some View {
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .frame(width: size, height: size)
+    }
+
     private var brand: some View {
         HStack(spacing: 9) {
-            Image(systemName: "link")
-                .font(.system(size: 16, weight: .bold))
-                .frame(width: isMenu ? 29 : 34, height: isMenu ? 29 : 34)
-                .background(TraceTheme.paper, in: RoundedRectangle(cornerRadius: TraceRadius.control))
+            appIcon(size: isMenu ? 29 : 34)
                 .accessibilityHidden(true)
-            Text("Trace").font(.system(size: isMenu ? 21 : 25, weight: .bold))
+            Text("Orbit").font(.system(size: isMenu ? 21 : 25, weight: .bold))
                 .lineLimit(1).fixedSize()
         }
         .padding(.leading, 6)
@@ -171,7 +174,7 @@ struct WorkspaceNavigation: View {
                 Image(systemName: "magnifyingglass")
                     .frame(width: 17)
                     .padding(.trailing, TraceSpacing.inline)
-                Text("Поиск по Trace")
+                Text("Поиск по Orbit")
                     .lineLimit(1)
                     .layoutPriority(1)
                 Spacer(minLength: 4)
@@ -192,8 +195,8 @@ struct WorkspaceNavigation: View {
         .buttonStyle(.plain)
         .controlSize(.large)
         .disabled(!model.canNavigateWorkspace)
-        .help("Поиск по Trace. Быстрый переход — ⌘K, общий поиск — ⇧⌘F")
-        .accessibilityLabel("Поиск по Trace")
+        .help("Поиск по Orbit. Быстрый переход — ⌘K, общий поиск — ⇧⌘F")
+        .accessibilityLabel("Поиск по Orbit")
         .accessibilityIdentifier("sidebar-search")
     }
 

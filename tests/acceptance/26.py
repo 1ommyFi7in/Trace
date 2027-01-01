@@ -231,7 +231,7 @@ def seed_window(client):
 def check_window(target):
     result = json.loads((target / 'ui-result.json').read_text())
     require(result['ok'] is True and result['phase'] == PHASE
-            and result['sections'] == 11 and type(result['checks']) is int and result['checks'] > 4000,
+            and result['sections'] == 12 and type(result['checks']) is int and result['checks'] > 4000,
             'Нет подтверждения переходов и действий в окне')
     names = ('glass-wide', 'glass-dark', 'glass-compact', 'glass-menu', 'glass-search', 'glass-search-compact',
              'glass-csv-1440', 'glass-csv-680', 'glass-week-1440', 'glass-week-680', 'glass-pinned')
@@ -274,7 +274,7 @@ def run(args):
             report = check_window(artifacts / PHASE)
     report['searchIndexes'] = plans
     (artifacts / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    print('PASS: signed workspace, 11 sections at four widths, menu, search and preview')
+    print('PASS: signed workspace, 12 sections at four widths, menu, search and preview')
 
 
 if __name__ == '__main__':

@@ -158,7 +158,7 @@ final class PlannerModel {
     }
 
     func reportBusy() {
-        result = PlannerResult(notice: "Trace выполняет другой запрос. Повторите действие позже.")
+        result = PlannerResult(notice: "Orbit выполняет другой запрос. Повторите действие позже.")
     }
 
     func apply(_ change: PlannerChange, protecting draftID: UUID?) async -> PlannerResult? {

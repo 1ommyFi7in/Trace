@@ -84,6 +84,7 @@ extension ReleaseSmokeHarness {
                      "quarter-period:Месяц", "quarter-period:Квартал", "quarter-person", "quarter-project"]
         case .transfer: names = ["Импорт саммари…", "Импорт из Obsidian…"]
         case .settings: names = ["settings-tab:Оформление", "settings-tab:Уведомления", "settings-tab:Горячие клавиши"]
+        case .growth: names = ["growth-unlock"]
         case .people, .projects, .personal: return 0
         }
         return try glassFrames(names, in: window, step: step)

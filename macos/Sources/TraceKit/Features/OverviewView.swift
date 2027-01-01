@@ -23,7 +23,7 @@ struct OverviewView: View {
                     header(compact: compact)
                     switch model.connection {
                     case .waiting, .checking:
-                        ProgressView("Открываем хранилище…").controlSize(.small)
+                        TraceSkeleton(label: "Открываем хранилище").tracePanel()
                     case .unavailable(let message):
                         unavailable(message)
                     case .connected:
@@ -489,7 +489,7 @@ struct OverviewView: View {
     }
 
     private var loading: some View {
-        ProgressView("Загружаем…").controlSize(.small)
+        TraceSkeleton(label: "Загружаем данные обзора", rows: 2)
     }
 
     private func failure(_ message: String) -> some View {

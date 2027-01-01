@@ -190,7 +190,7 @@ struct UIHarness {
         let until = ContinuousClock.now + .seconds(10)
         repeat {
             if let window = NSApplication.shared.windows.first(where: {
-                $0.isVisible && ["Обзор", "Trace"].contains($0.title)
+                $0.isVisible && ["Обзор", "Orbit"].contains($0.title)
             }) {
                 return window
             }

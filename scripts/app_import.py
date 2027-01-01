@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single JSON request on stdin from Trace. Run with python3 -I -B."""
+"""Single JSON request on stdin from Orbit. Run with python3 -I -B."""
 import contextlib
 from datetime import date
 import io
@@ -302,7 +302,7 @@ def main():
     except (meeting.ImportError, obsidian.ImportFailure, db.ComposeTimeout) as error:
         result = dict(status='error', message=str(error))
     except BlockingIOError:
-        result = dict(status='error', message='База занята. Закройте другие экземпляры Trace и повторите.')
+        result = dict(status='error', message='База занята. Закройте другие экземпляры Orbit и повторите.')
     except (Exception, SystemExit):
         result = dict(status='error', message='Не удалось завершить операцию. Проверьте источник, профиль и свободное место. Перед повтором проверьте данные.')
     print(json.dumps(result, ensure_ascii=False))

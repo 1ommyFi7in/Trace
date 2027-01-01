@@ -41,7 +41,7 @@ struct DeveloperDiagnostics: Decodable, Sendable {
 
     func summary(appVersion: String) -> String {
         [
-            "Trace \(appVersion)",
+            "Orbit \(appVersion)",
             "Ядро \(coreVersion)",
             "PostgreSQL \(postgres)",
             "Схема \(schema.map(String.init) ?? "—")",

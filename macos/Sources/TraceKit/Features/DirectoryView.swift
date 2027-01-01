@@ -213,7 +213,10 @@ struct DirectoryView: View {
     }
 
     @ViewBuilder private func directoryList(page: Bool) -> some View {
-        if visibleItems.isEmpty && !model.busy && model.error == nil {
+        if model.items.isEmpty && model.busy && model.selected == nil && !showEditor && !saving {
+            TraceSkeleton(label: model.kind == .people ? "Загружаем сотрудников" : "Загружаем проекты")
+                .padding(TraceSpacing.panel)
+        } else if visibleItems.isEmpty && !model.busy && model.error == nil {
             if selection.active {
                 ContentUnavailableView {
                     Label("Ничего не найдено", systemImage: "magnifyingglass")

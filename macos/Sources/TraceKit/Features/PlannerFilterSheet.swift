@@ -144,7 +144,7 @@ struct PlannerFilterSheet: View {
             model.savedFilters = items
             previous = items
         } catch {
-            self.error = "Не удалось прочитать сохранённые фильтры. Проверьте права доступа к каталогу Trace."
+            self.error = "Не удалось прочитать сохранённые фильтры. Проверьте права доступа к каталогу Orbit."
         }
     }
 

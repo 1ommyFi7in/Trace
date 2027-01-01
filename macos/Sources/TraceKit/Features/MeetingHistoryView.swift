@@ -78,7 +78,7 @@ struct MeetingHistoryView: View {
             }
             if filter.meetingItems == nil { typeFilter }
             if source != request || (loading && page == nil) {
-                ProgressView("Загружаем записи…").controlSize(.small)
+                TraceSkeleton(label: "Загружаем записи", rows: 2)
             } else if let error {
                 TraceNotice(message: error)
                 Button("Повторить") { retry += 1 }.traceAction()

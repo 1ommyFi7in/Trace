@@ -87,7 +87,7 @@ final class AppleCalendarModel: Identifiable {
                 case .invalid:
                     self.error = "Проверьте заголовок, время и длительность встречи."
                 case nil:
-                    self.error = "Обновите список и проверьте состояние встречи в Trace перед повтором."
+                    self.error = "Обновите список и проверьте состояние встречи в Orbit перед повтором."
                 }
             }
         }
@@ -178,7 +178,7 @@ final class AppleCalendarModel: Identifiable {
             try await self.transfer(row, source: source, links: &links)
             self.clearPlan()
             self.lastApplied = row.id
-            self.message = row.direction == .incoming ? "Встреча сохранена в Trace." : "Событие сохранено в Apple Calendar."
+            self.message = row.direction == .incoming ? "Встреча сохранена в Orbit." : "Событие сохранено в Apple Calendar."
             try await self.reload(source)
         }
     }

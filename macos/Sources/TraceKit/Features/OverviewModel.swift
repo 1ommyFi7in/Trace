@@ -242,7 +242,7 @@ final class OverviewModel {
             do { return .ready(try await fetch()) }
             catch CoreClientError.busy {
                 if ContinuousClock.now >= deadline {
-                    return .failed("Trace выполняет другое действие. Попробуйте ещё раз.")
+                    return .failed("Orbit выполняет другое действие. Попробуйте ещё раз.")
                 }
                 try? await Task.sleep(for: .milliseconds(150))
             } catch {

@@ -59,7 +59,7 @@ final class TraceDesignTests: XCTestCase {
             XCTAssertFalse(layout.showsGroups)
             XCTAssertFalse(layout.showsBrand)
             XCTAssertGreaterThanOrEqual(layout.compactRowHeight, 24)
-            XCTAssertLessThanOrEqual(CGFloat(count) * layout.compactRowHeight + 80, height)
+            XCTAssertLessThanOrEqual(CGFloat(count) * layout.compactRowHeight + (layout.showsSearch ? 80 : 36), height)
         }
         XCTAssertEqual(WorkspaceSidebarLayout(height: 440).compactRowHeight, 28)
         XCTAssertTrue(WorkspaceSidebarLayout(height: 690).showsGroups)

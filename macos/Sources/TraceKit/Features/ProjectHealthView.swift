@@ -42,8 +42,8 @@ struct ProjectHealthView: View {
                     TraceNotice(message: error)
                     Button("Повторить") { attempt += 1 }.traceAction()
                 } else {
-                    ProgressView("Проверяем сроки и связи проектов…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    TraceSkeleton(label: "Проверяем сроки и связи проектов")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }

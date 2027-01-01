@@ -240,7 +240,7 @@ struct TraceApp: App {
     }
 
     var body: some Scene {
-        Window("Trace", id: "workspace") {
+        Window("Orbit", id: "workspace") {
             WorkspaceHost(model: model)
                 #if TRACE_RELEASE_SMOKE
                 .environment(\.traceSmokeAccessibility, model.smokeAccessibility)
@@ -294,10 +294,42 @@ struct TraceApp: App {
                 .traceControlColors(for: model)
         }
 
-        MenuBarExtra("Trace", systemImage: "square.grid.2x2") {
+        MenuBarExtra {
             TraceMenu(model: model)
+        } label: {
+            Image(nsImage: Self.menuIcon).accessibilityLabel("Orbit")
         }
     }
+
+    private static let menuIcon: NSImage = {
+        let image = NSImage(size: NSSize(width: 20, height: 18), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState()
+            defer { context.restoreGState() }
+
+            // Give the three turns of the app icon wider gaps at menu-bar size.
+            context.translateBy(x: 10, y: 9)
+            context.rotate(by: .pi / 5)
+            let ribbon = NSBezierPath()
+            ribbon.move(to: NSPoint(x: -4.9, y: 0.45))
+            ribbon.curve(to: NSPoint(x: 5.2, y: -5.4), controlPoint1: NSPoint(x: -7.6, y: -7.65),
+                         controlPoint2: NSPoint(x: 0, y: -10))
+            ribbon.curve(to: NSPoint(x: -3, y: -1.8), controlPoint1: NSPoint(x: 1, y: -6.5),
+                         controlPoint2: NSPoint(x: -2, y: -5))
+            ribbon.curve(to: NSPoint(x: -1.15, y: 3), controlPoint1: NSPoint(x: -3.7, y: 0.5),
+                         controlPoint2: NSPoint(x: -2.4, y: 2))
+            ribbon.curve(to: NSPoint(x: -4.9, y: 0.45), controlPoint1: NSPoint(x: -3, y: 2),
+                         controlPoint2: NSPoint(x: -4.25, y: 2.4))
+            NSColor.black.setFill()
+            for _ in 0..<3 {
+                ribbon.fill()
+                context.rotate(by: 2 * .pi / 3)
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
 }
 
 private struct WorkspaceHistoryMenuState: Equatable {
@@ -323,7 +355,7 @@ private struct WorkspaceCommands: Commands {
     var body: some Commands {
         SidebarCommands()
         CommandGroup(replacing: .appInfo) {
-            Button(model.isDevelopment ? "О Trace Dev" : "О Trace") {
+            Button(model.isDevelopment ? "О Orbit Dev" : "О Orbit") {
                 NSApp.orderFrontStandardAboutPanel(nil)
             }
         }
@@ -520,12 +552,12 @@ private struct TraceMenu: View {
     let model: WorkspaceModel
 
     var body: some View {
-        Button("Открыть Trace", systemImage: "macwindow") {
+        Button("Открыть Orbit", systemImage: "macwindow") {
             openWindow(id: "workspace")
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
         Button("Новая запись", systemImage: "square.and.pencil", action: model.openQuickEntry)
         Divider()
-        Button("Завершить Trace", systemImage: "power") { NSApplication.shared.terminate(nil) }
+        Button("Завершить Orbit", systemImage: "power") { NSApplication.shared.terminate(nil) }
     }
 }

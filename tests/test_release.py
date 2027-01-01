@@ -68,7 +68,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn('scripts/db.py', combined)
         self.assertEqual(self.command('task', '--dry', 'debug'), 'bash scripts/build.sh debug')
         self.assertTrue(self.command('task', '--dry', 'dev').startswith('bash scripts/build.sh debug\n'))
-        self.assertEqual(self.command('task', 'version'), 'Trace 1.2.3 (сборка 17)')
+        self.assertEqual(self.command('task', 'version'), 'Orbit 1.2.3 (сборка 17)')
         for value in ('1.2.3 0', '1.2 3', '../1.2.3 4', '1.2.3 4\n2.0.0 5'):
             (self.root / 'VERSION').write_text(value)
             self.command('task', 'version', success=False)

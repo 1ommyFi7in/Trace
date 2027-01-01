@@ -110,7 +110,7 @@ public struct ReminderOccurrence: Equatable, Identifiable, Sendable {
 
     func notification(settings: ReminderSettings) throws -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = "Напоминание Trace"
+        content.title = "Напоминание Orbit"
         content.body = settings.showTitle ? title : label
         if settings.sound { content.sound = .default }
         content.categoryIdentifier = SystemReminderCenter.category
@@ -154,7 +154,7 @@ public final class SystemReminderCenter: ReminderCenter {
 
     private func installCategory() {
         center.setNotificationCategories([UNNotificationCategory(identifier: Self.category, actions: [
-            UNNotificationAction(identifier: ReminderAction.open.rawValue, title: "Открыть в Trace", options: [.foreground]),
+            UNNotificationAction(identifier: ReminderAction.open.rawValue, title: "Открыть в Orbit", options: [.foreground]),
             UNNotificationAction(identifier: ReminderAction.snooze.rawValue, title: "Через 10 минут", options: []),
             UNNotificationAction(identifier: ReminderAction.complete.rawValue, title: "Завершить", options: [.authenticationRequired]),
         ], intentIdentifiers: [], options: [])])
@@ -392,7 +392,7 @@ public final class ReminderCoordinator {
                 if epoch == token { error = nil }
             } catch is CancellationError {
             } catch {
-                if epoch == token { self.error = "Не удалось обновить напоминания. Trace повторит попытку." }
+                if epoch == token { self.error = "Не удалось обновить напоминания. Orbit повторит попытку." }
             }
         }
     }

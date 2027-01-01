@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 QUEUE=sorted(Path('tasks').glob('[0-9][0-9]-*.md'))
 STATE=Path('.agent')
-LAST_TASK=36
+LAST_TASK=39
 def demand(ok,msg):
     if not ok: raise SystemExit(msg)
 def num(task): return task.name[:2]
@@ -83,9 +83,10 @@ docs/CONTRACTS.md, docs/TESTING.md{', '+str(prev) if pos else ''} и {t}. {scope
 запусти проверки, разбери ошибки и исправь причины. Подготовь {handoff(t)}, включая
 результаты и ограничения. Для отдельного сценария запусти task verify TASK={num(t)}.
 Проверь CHECKED или PASS через task status. Для CHECKED нужен handoff со статусом READY.
-Проверяй только затронутые сценарии. До подготовки релиза не запускай полную регрессию,
-даже если в старом билете указан полный прогон. Только перед выпуском используй
-task verify-release для общего PASS. Если окружение не позволяет
+Выбери регрессионные сценарии по рискам изменений согласно docs/TESTING.md.
+Для поднабора используй task verify-regression TASKS=10,19,26 с нужными номерами.
+Только перед выпуском и по отдельному запросу используй task verify-release
+для полного прогона и общего PASS. Если окружение не позволяет
 проверить результат, опиши BLOCKED и точную команду для повтора. Не редактируй .agent,
 не запускай рекурсивно task agent. Не трогай prod и личные данные.\n\n"""+t.read_text()
 
@@ -114,23 +115,55 @@ def selected_checks(n):
     return [*cmds, acceptance(n)]
 
 
-def release_checks():
-    cmds = [['task', step] for step in
-            ('check', 'doctor', 'test-db', 'test-go', 'test-swift', 'debug', 'release')]
-    cmds.append(['bash', 'scripts/build.sh', 'smoke'])
-    for n in range(2, LAST_TASK + 1):
+def acceptance_checks(numbers):
+    cmds = []
+    for n in sorted(numbers - {1}):
         # 05 normally replays 03 with quick entry. Exercise both in one launch.
-        flags = {3: ['--quick-check'], 5: ['--inbox-only']}.get(n, [])
+        flags = []
+        if {3, 5} <= numbers and n in (3, 5):
+            flags.append('--quick-check' if n == 3 else '--inbox-only')
         if n == 9 or n in SMOKE:
             flags.append('--built')
         cmds.append(acceptance(n, *flags))
     return cmds
 
 
+def regression_checks():
+    demand(os.getenv('TASK', 'next') == 'next', 'Для регрессии укажи только TASKS')
+    names = os.getenv('TASKS', '').split(',')
+    known = {num(t) for t in QUEUE}
+    demand(len(names) == len(set(names)) and all(name in known for name in names),
+           f'Укажи уникальные номера 01–{LAST_TASK} через запятую, например TASKS=10,19,26')
+    numbers = {int(name) for name in names}
+    cmds = []
+    if 1 in numbers:
+        cmds.append(['task', 'test-db'])
+    if numbers & (DEBUG | {9}):
+        cmds.append(['task', 'debug'])
+    if numbers & (RELEASE | {9}):
+        cmds.append(['task', 'release'])
+    if numbers & SMOKE:
+        cmds.append(['bash', 'scripts/build.sh', 'smoke'])
+    return cmds + acceptance_checks(numbers)
+
+
+def release_checks():
+    cmds = [['task', step] for step in
+            ('check', 'doctor', 'test-db', 'test-go', 'test-swift', 'debug', 'release')]
+    cmds.append(['bash', 'scripts/build.sh', 'smoke'])
+    return cmds + acceptance_checks(set(range(2, LAST_TASK + 1)))
+
+
 def release_specs():
     for t in QUEUE:
         demand(handoff_ready(t), f'Нужен {handoff(t)} по шаблону со статусом READY')
     return {num(t): spec(t) for t in QUEUE}
+
+
+def execute(cmds):
+    for cmd in cmds:
+        print('+', ' '.join(cmd), flush=True)
+        subprocess.run(cmd, check=True)
 
 
 def verify(t=None, *, release=False):
@@ -141,9 +174,7 @@ def verify(t=None, *, release=False):
         digest = spec(t)
         record(local_evidence(t), t, 'OPEN', [], digest)
         cmds = selected_checks(int(num(t)))
-    for cmd in cmds:
-        print('+', ' '.join(cmd), flush=True)
-        subprocess.run(cmd, check=True)
+    execute(cmds)
     if not release:
         demand(spec(t) == digest, 'Билет изменён во время проверки')
         record(local_evidence(t), t, 'CHECKED', cmds, digest)
@@ -167,17 +198,22 @@ def run():
     if action=='status':
         for t in QUEUE: print(status(t), t.stem)
         return
+    if action == 'verify':
+        demand(not os.getenv('TASKS'), 'Для списка TASKS используй task verify-regression TASKS=19,26')
     if action == 'verify' and sys.argv[2:] == ['--release']:
         demand(os.getenv('TASK', 'next') == 'next', 'Для проверки выпуска убери TASK=NN')
         verify(release=True)
         return
     demand(len(sys.argv) == 2, 'Проверь аргументы команды')
+    if action == 'verify-regression':
+        execute(regression_checks())
+        return
     t=select()
     if not t:
         if all(status(t) == 'PASS' for t in QUEUE):
             print('Все задачи отмечены PASS.')
         else:
-            print('В очереди нет OPEN. Перед выпуском используй task verify-release.')
+            print('В очереди нет OPEN. Выбери проверки по рискам изменений согласно docs/TESTING.md.')
         return
     if action=='prompt':
         print(prompt(t, continue_queue=os.getenv('TASK','next')=='next'))

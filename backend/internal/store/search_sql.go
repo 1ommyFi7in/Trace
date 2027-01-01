@@ -18,11 +18,13 @@ type searchSource struct {
 }
 
 var (
-	sharedSearchSQL        = buildSearchSQL(false)
-	sharedSearchPreviewSQL = buildSearchSQL(true)
+	sharedSearchSQL        = buildSearchSQL(false, false)
+	sharedSearchPreviewSQL = buildSearchSQL(true, false)
+	growthSearchSQL        = buildSearchSQL(false, true)
+	growthSearchPreviewSQL = buildSearchSQL(true, true)
 )
 
-func buildSearchSQL(preview bool) string {
+func buildSearchSQL(preview, includeGrowth bool) string {
 	sources := []searchSource{
 		{searchquery.Person, "name AS title, role AS subtitle, '' AS kind, false AS completed",
 			"name || ' ' || role", "public.people", "archived_at IS NULL"},
@@ -35,6 +37,9 @@ func buildSearchSQL(preview bool) string {
 	for _, source := range sources {
 		branches = append(branches, source.selectCandidates())
 	}
+	if includeGrowth {
+		branches = append(branches, growthCandidatesSQL)
+	}
 	statement := searchInputSQL + strings.Join(branches, "\nUNION ALL\n") + searchPageSQL
 	if preview {
 		statement += searchPreviewSQL
@@ -43,6 +48,21 @@ func buildSearchSQL(preview bool) string {
 	}
 	return statement + " ORDER BY rank, score, ordinal, snippets.id"
 }
+
+// Only the opt-in search reads these preferences. Keep request text inside
+// PostgreSQL and use a single rank for every match to hide its location.
+const growthCandidatesSQL = `
+		SELECT (g.value->>'id')::uuid AS id, 4 AS ordinal,
+		       concat_ws(' ', g.value->>'notes', g.value->>'materials') AS title,
+		       concat_ws(' ', person.name, g.value->>'gradeFrom', g.value->>'gradeTo',
+		                 g.value->>'professionFrom', g.value->>'professionTo') AS subtitle,
+		       '' AS kind, false AS completed,
+		       concat_ws(' ', g.value->>'notes', g.value->>'materials', person.name,
+		                 g.value->>'gradeFrom', g.value->>'gradeTo',
+		                 g.value->>'professionFrom', g.value->>'professionTo') AS document
+		FROM public.preferences g
+		LEFT JOIN public.people person ON person.id = (g.value->>'personId')::uuid
+		WHERE g.key LIKE '` + GrowthPrefix + `%' AND ($6::int = 0 OR $6 = 4)`
 
 const searchInputSQL = `
 	WITH input AS NOT MATERIALIZED (
@@ -101,6 +121,7 @@ var searchPageSQL = `
 	), ranked AS (
 		SELECT id, ordinal, title, subtitle, kind, completed, primary_pos,
 		       CASE
+		         WHEN ordinal = 4 THEN 6
 		         WHEN primary_text = $1 OR secondary_text = $1 THEN 0
 		         WHEN primary_pos = 1 THEN 1
 		         WHEN secondary_pos = 1 THEN 2
@@ -112,6 +133,7 @@ var searchPageSQL = `
 		       -- whole key ascending for both ORDER BY and the cursor.
 		       CASE
 		         WHEN primary_pos > 0 OR secondary_pos > 0 THEN 0::real
+		         WHEN ordinal = 4 AND (` + wordMatch("document") + `) THEN 0::real
 		         WHEN ` + wordMatch("document") + ` THEN
 		           -coalesce(ts_rank(` + searchVector("russian", "document") + `, ru, 32), 0::real)
 		           -coalesce(ts_rank(` + searchVector("english", "document") + `, en, 32), 0::real)
@@ -132,18 +154,20 @@ var searchPageSQL = `
 		FROM page
 		OFFSET 0
 	)
-	SELECT snippets.id::text, (ARRAY['person','project','entry'])[ordinal],
-	       CASE WHEN ordinal = 3 THEN
+	SELECT snippets.id::text, (ARRAY['person','project','entry','growth'])[ordinal],
+	       CASE WHEN ordinal = 4 THEN ''
+	            WHEN ordinal = 3 THEN
 	         CASE WHEN snippet_start > 1 THEN '…' ELSE '' END
 	         || substring(snippets.title FROM snippet_start FOR 240)
 	         || CASE WHEN length(substring(snippets.title FROM snippet_start FOR 241)) = 241
 	                 THEN '…' ELSE '' END
 	       ELSE left(snippets.title, 512) END,
-	       left(subtitle, 512), snippets.kind, completed, rank, score, ordinal`
+	       CASE WHEN ordinal = 4 THEN '' ELSE left(subtitle, 512) END,
+	       snippets.kind, completed, rank, score, ordinal`
 
 // Enrich only the bounded page, in the same statement and snapshot as the
 // text match. A UUID alone is ambiguous across the three source tables.
-const searchPreviewSQL = `, details.preview
+const searchPreviewSQL = `, CASE WHEN ordinal <> 4 THEN details.preview END
 	FROM snippets
 	LEFT JOIN public.entries e ON snippets.ordinal = 3 AND e.id = snippets.id AND NOT e.private
 	LEFT JOIN public.projects project ON snippets.ordinal = 2 AND project.id = snippets.id AND project.archived_at IS NULL
@@ -169,7 +193,7 @@ const searchPreviewSQL = `, details.preview
 			WHERE ep.entry_id = e.id AND ep.person_id IS DISTINCT FROM e.owner_id
 			ORDER BY priority, id LIMIT 6
 		) AS link
-	) AS details ON true`
+	) AS details ON snippets.ordinal <> 4`
 
 // A stem-only hit may have no literal occurrence. Locate a matching word
 // only on the returned page, using a fixed pattern and the same dictionaries.

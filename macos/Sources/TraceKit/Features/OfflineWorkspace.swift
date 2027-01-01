@@ -78,7 +78,7 @@ final class OfflineWorkspace {
             books = next
             storageError = nil
         } catch {
-            storageError = "Копия недоступна или изменена в другом окне. Сохраните текст и переоткройте Trace."
+            storageError = "Копия недоступна или изменена в другом окне. Сохраните текст и переоткройте Orbit."
             throw OfflineError.storage
         }
     }

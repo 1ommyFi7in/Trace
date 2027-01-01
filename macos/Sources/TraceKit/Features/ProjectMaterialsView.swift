@@ -78,8 +78,9 @@ struct ProjectMaterialsView: View {
     }
 
     @ViewBuilder private var sources: some View {
-        if model.loading {
-            ProgressView("Загружаем записи…").frame(maxHeight: .infinity)
+        if model.loading && model.rows.isEmpty {
+            TraceSkeleton(label: "Загружаем записи")
+                .frame(maxHeight: .infinity, alignment: .top)
         } else if let error = model.error {
             VStack(alignment: .leading, spacing: TraceSpacing.related) {
                 TraceNotice(message: error)

@@ -136,7 +136,7 @@ struct UpcomingReminders: View {
                     .smokeRenderedLabel("reminders-upcoming")
                 }
             }
-            Text("macOS получает до 48 ближайших уведомлений. Trace обновляет очередь, пока приложение работает.")
+            Text("macOS получает до 48 ближайших уведомлений. Orbit обновляет очередь, пока приложение работает.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()

@@ -3,7 +3,7 @@ import Observation
 
 struct SharedSearchItem: Decodable, Hashable, Sendable {
     enum Kind: String, Decodable, Hashable, Sendable {
-        case person, project, entry
+        case person, project, entry, growth
     }
 
     struct Key: Hashable, Sendable {
@@ -34,11 +34,31 @@ struct SharedSearchItem: Decodable, Hashable, Sendable {
          preview: Preview? = nil) {
         self.id = id
         self.type = type
-        self.title = title
-        self.subtitle = subtitle
-        self.kind = kind
-        self.completed = completed
-        self.preview = preview
+        self.title = type == .growth ? "Заявка на Т-Рост" : title
+        self.subtitle = type == .growth ? "" : subtitle
+        self.kind = type == .growth ? nil : kind
+        self.completed = type != .growth && completed
+        self.preview = type == .growth ? nil : preview
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, title, subtitle, kind, completed, preview
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try fields.decode(UUID.self, forKey: .id)
+        let type = try fields.decode(Kind.self, forKey: .type)
+        if type == .growth {
+            // Only the identifier can cross the authentication boundary.
+            self.init(id: id, type: type, title: "", subtitle: "", kind: nil, completed: false)
+            return
+        }
+        try self.init(id: id, type: type, title: fields.decode(String.self, forKey: .title),
+                      subtitle: fields.decode(String.self, forKey: .subtitle),
+                      kind: fields.decodeIfPresent(String.self, forKey: .kind),
+                      completed: fields.decode(Bool.self, forKey: .completed),
+                      preview: fields.decodeIfPresent(Preview.self, forKey: .preview))
     }
 
     var key: Key { Key(type: type, id: id) }
@@ -46,15 +66,23 @@ struct SharedSearchItem: Decodable, Hashable, Sendable {
     var linkedCards: [Self] {
         var seen = Set([key])
         return (preview?.related ?? []).compactMap { link in
-            guard link.type != .entry, seen.insert(Key(type: link.type, id: link.id)).inserted else { return nil }
+            guard link.type == .person || link.type == .project,
+                  seen.insert(Key(type: link.type, id: link.id)).inserted else { return nil }
             return Self(id: link.id, type: link.type, title: link.title, subtitle: "", kind: nil, completed: false)
         }
     }
 }
 
+enum SharedSearchFormat: Sendable {
+    case growth, preview, legacy
+}
+
 struct SharedSearchPage: Decodable, Sendable {
     let items: [SharedSearchItem]
     let nextCursor: String?
+    var format: SharedSearchFormat = .growth
+
+    private enum CodingKeys: String, CodingKey { case items, nextCursor }
 }
 
 struct SharedSearchScope: Equatable {
@@ -66,17 +94,23 @@ private struct SharedSearchParams: Encodable, Sendable {
     let query: String
     let cursor: String?
     let preview: Bool?
+    let includeGrowth: Bool?
 }
 
 extension CoreClient {
-    func sharedSearch(_ query: String, cursor: String?, preview: Bool) async throws -> SharedSearchPage {
-        let params = SharedSearchParams(query: query, cursor: cursor, preview: preview ? true : nil)
-        do {
-            return try await sharedSearchRequest(params)
-        } catch let problem as CoreProblem where problem.code == "VALIDATION" && preview && cursor == nil {
-            // Older helpers accept the original parameters only. A stale cursor
-            // still follows the normal restart path.
-            return try await sharedSearchRequest(SharedSearchParams(query: query, cursor: nil, preview: nil))
+    func sharedSearch(_ query: String, cursor: String?, format: SharedSearchFormat) async throws -> SharedSearchPage {
+        var format = format
+        while true {
+            let params = SharedSearchParams(query: query, cursor: cursor, preview: format == .legacy ? nil : true,
+                                            includeGrowth: format == .growth ? true : nil)
+            do {
+                var page: SharedSearchPage = try await sharedSearchRequest(params)
+                page.format = format
+                return page
+            } catch let problem as CoreProblem where problem.code == "VALIDATION" && cursor == nil && format != .legacy {
+                // Negotiate only on the first page. Cursors bind to the original parameters.
+                format = format == .growth ? .preview : .legacy
+            }
         }
     }
 }
@@ -87,15 +121,16 @@ final class SharedSearchModel {
         let generation: Int
         let query: String
         let cursor: String?
-        let preview: Bool
+        let format: SharedSearchFormat
     }
 
-    private let fetch: @Sendable (String, String?, Bool) async throws -> SharedSearchPage
+    private let fetch: @Sendable (String, String?, SharedSearchFormat) async throws -> SharedSearchPage
     private let debounce: Duration
     private var generation = 0
     private var delay: Task<Void, Never>?
     private var pending: Request?
     private var reading = false
+    private var format: SharedSearchFormat = .growth
 
     private(set) var query = ""
     private(set) var scope: SharedSearchScope?
@@ -110,7 +145,7 @@ final class SharedSearchModel {
     var queryTooLong: Bool { trimmedQuery.unicodeScalars.count > 160 }
 
     init(client: CoreClient) {
-        self.fetch = { try await client.sharedSearch($0, cursor: $1, preview: $2) }
+        self.fetch = { try await client.sharedSearch($0, cursor: $1, format: $2) }
         self.debounce = .milliseconds(250)
     }
 
@@ -136,7 +171,7 @@ final class SharedSearchModel {
         query = value
         invalidate()
         guard accepts(value) else { return }
-        let request = Request(generation: generation, query: trimmedQuery, cursor: nil, preview: true)
+        let request = Request(generation: generation, query: trimmedQuery, cursor: nil, format: .growth)
         let debounce = debounce
         loading = true
         delay = Task { [weak self] in
@@ -164,8 +199,7 @@ final class SharedSearchModel {
     }
 
     private func enqueuePage(cursor: String?) {
-        enqueue(Request(generation: generation, query: trimmedQuery, cursor: cursor,
-                        preview: cursor == nil || items.first?.preview != nil))
+        enqueue(Request(generation: generation, query: trimmedQuery, cursor: cursor, format: format))
     }
 
     private func invalidate() {
@@ -175,6 +209,7 @@ final class SharedSearchModel {
         pending = nil
         items = []
         nextCursor = nil
+        format = .growth
         loading = false
         error = nil
         restartOnRetry = false
@@ -205,8 +240,9 @@ final class SharedSearchModel {
         }
         while request.generation == generation {
             do {
-                let page = try await fetch(request.query, request.cursor, request.preview)
+                let page = try await fetch(request.query, request.cursor, request.format)
                 guard request.generation == generation else { return }
+                format = page.format
                 var seen = Set(items.map(\.key))
                 items += page.items.filter { seen.insert($0.key).inserted }
                 nextCursor = page.nextCursor

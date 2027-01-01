@@ -196,7 +196,10 @@ private struct PersonalNotesView: View {
     }
 
     @ViewBuilder private var records: some View {
-        if visibleRows.isEmpty && !model.busy && model.error == nil {
+        if model.active && model.busy && model.rows.isEmpty && model.selection == nil && !editing && !saving {
+            TraceSkeleton(label: "Загружаем записи")
+                .padding(TraceSpacing.panel)
+        } else if visibleRows.isEmpty && !model.busy && model.error == nil {
             if LocalListFilter.active(query) {
                 ContentUnavailableView {
                     Label("Ничего не найдено", systemImage: "magnifyingglass")

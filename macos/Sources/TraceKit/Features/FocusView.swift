@@ -52,10 +52,7 @@ struct FocusView: View {
                             .padding(.leading, Self.textIndent)
                         }
                         if model.busy && !model.didLoad {
-                            ProgressView("Загружаем дела…")
-                                .controlSize(.small)
-                                .padding(.leading, Self.textIndent)
-                                .padding(.vertical, TraceSpacing.related)
+                            TraceSkeleton(label: "Загружаем дела").tracePanel()
                         } else if currentGroupsEmpty && model.error == nil {
                             empty
                         } else {

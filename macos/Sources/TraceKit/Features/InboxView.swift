@@ -75,7 +75,7 @@ struct InboxView: View {
             }
             Button("Отмена", role: .cancel) { confirmation = [] }
         } message: {
-            Text("При ошибке Trace остановится. Уже завершённые записи останутся завершёнными.")
+            Text("При ошибке Orbit остановится. Уже завершённые записи останутся завершёнными.")
         }
         .onChange(of: detailReveal) { _, _ in
             resetSelection()
@@ -288,7 +288,9 @@ struct InboxView: View {
             }
             .traceRecordList()
         } else if inbox.error == nil {
-            if inbox.busy {
+            if inbox.busy && inbox.items.isEmpty && inbox.selected == nil && !inbox.batchBusy && !inbox.savingEdit {
+                TraceSkeleton(label: "Загружаем записи").padding(TraceSpacing.panel)
+            } else if inbox.busy {
                 ProgressView("Загружаем записи…")
             } else if inbox.group == .attachments && !LocalListFilter.active(query) {
                 ContentUnavailableView("Нет записей с вложениями", systemImage: "paperclip")

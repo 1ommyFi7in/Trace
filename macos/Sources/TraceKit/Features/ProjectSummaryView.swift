@@ -45,7 +45,7 @@ struct ProjectSummaryView: View {
                 .traceAction()
                 .smokeRenderedLabel("project-summary-retry")
         } else if model.busy {
-            ProgressView("Загружаем сводку…").controlSize(.small)
+            TraceSkeleton(label: "Загружаем сводку", rows: 3)
         }
     }
 

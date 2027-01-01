@@ -114,7 +114,7 @@ func transferProblem(err error) *rpc.Error {
 	case errors.Is(err, config.ErrPointer), errors.Is(err, config.ErrPassword):
 		return &rpc.Error{Code: "DB_UNAVAILABLE", Message: "Локальный профиль PostgreSQL недоступен", Retryable: true}
 	case errors.Is(err, config.ErrBusy), errors.Is(err, errActiveChange), errors.Is(err, syscall.EWOULDBLOCK):
-		return &rpc.Error{Code: "BUSY", Message: "Закройте другие копии Trace и повторите операцию", Retryable: true}
+		return &rpc.Error{Code: "BUSY", Message: "Закройте другие копии Orbit и повторите операцию", Retryable: true}
 	case errors.Is(err, store.ErrSchema):
 		return &rpc.Error{Code: "INCOMPATIBLE_SCHEMA", Message: "Восстановленная база не прошла проверку схемы"}
 	case errors.Is(err, errPrevious):

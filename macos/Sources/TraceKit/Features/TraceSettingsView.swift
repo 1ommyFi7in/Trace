@@ -42,7 +42,7 @@ private enum SettingsGroup: String, CaseIterable {
     case keys = "Горячие клавиши"
     case zone = "Часовой пояс"
     case storage = "Данные"
-    case version = "О Trace"
+    case version = "О Orbit"
 }
 
 public struct TraceSettingsView: View {
@@ -98,7 +98,7 @@ public struct TraceSettingsView: View {
                         settingsPanel(.keys) {
                             LabeledContent("Быстрая запись", value: "⌘N")
                             LabeledContent("Команды", value: "⌘K")
-                            LabeledContent("Поиск по Trace", value: "⇧⌘F")
+                            LabeledContent("Поиск по Orbit", value: "⇧⌘F")
                             if model.hotKey.available {
                                 Divider()
                                 hotKeySettings
@@ -107,7 +107,7 @@ public struct TraceSettingsView: View {
                         settingsPanel(.zone) { zoneControls }
                         settingsPanel(.storage) { storageControls }
                         settingsPanel(.version) {
-                            LabeledContent(model.isDevelopment ? "Trace Dev" : "Trace") {
+                            LabeledContent(model.isDevelopment ? "Orbit Dev" : "Orbit") {
                                 Text(versionDescription)
                                     .textSelection(.enabled)
                                     .accessibilityIdentifier("settings-version")

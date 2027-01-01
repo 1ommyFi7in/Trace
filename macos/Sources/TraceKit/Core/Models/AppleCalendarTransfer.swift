@@ -104,20 +104,20 @@ struct AppleTransferPlan {
             if appointments[event.id]?.count != 1 || event.title.isEmpty || !MeetingTiming.durationRange.contains(event.minutes) {
                 detail = "Событие неоднозначно или его длительность не поддерживается."
             } else if localKeys[event.content.matchKey]?.contains(where: { $0.0.id != id }) == true {
-                detail = "В Trace уже есть встреча с этим названием и временем."
+                detail = "В Orbit уже есть встреча с этим названием и временем."
             } else if let current, let old, !current.completed {
                 if old == event.content {
-                    detail = "Уже в Trace"
+                    detail = "Уже в Orbit"
                 } else {
                     detail = "Обновятся название и время. Текст под заголовком и участники сохранятся."
-                    action = "Обновить в Trace"
+                    action = "Обновить в Orbit"
                 }
             } else if link != nil || current != nil {
                 detail = "Связанная встреча завершена или недоступна."
             } else {
-                action = "Добавить в Trace"
+                action = "Добавить в Orbit"
                 detail = matched.isEmpty ? "Общая встреча без участников." :
-                    "Участники в Trace — " + matched.map(\.name).joined(separator: ", ")
+                    "Участники в Orbit — " + matched.map(\.name).joined(separator: ", ")
             }
             return AppleTransfer(direction: .incoming, meetingID: id, event: event, content: event.content,
                                  previous: old, participants: current == nil ? matched.map(\.id) : [],
@@ -139,10 +139,10 @@ struct AppleTransferPlan {
                 detail = "Уже в календаре"
             } else if let link {
                 if link.value.createdByTrace, existing?.editable == true, appointments[link.key]?.count == 1 {
-                    detail = "Изменятся название и время события, созданного Trace."
+                    detail = "Изменятся название и время события, созданного Orbit."
                     action = "Обновить в календаре"
                 } else {
-                    detail = "Связанное событие недоступно для изменения из Trace."
+                    detail = "Связанное событие недоступно для изменения из Orbit."
                 }
             } else {
                 action = "Добавить в календарь"

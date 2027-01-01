@@ -36,13 +36,13 @@ struct ReplicaStatus: Decodable, Sendable, Equatable {
         case "detached":
             "Активная база изменилась. Для защиты данных обмен остановлен. Он возобновится после возврата к исходной базе."
         case "error":
-            "Изменения сохранены на Mac. Проверьте версию и состояние базы Trace в Docker. Trace повторит попытку автоматически."
+            "Изменения сохранены на Mac. Проверьте версию и состояние базы Orbit в Docker. Orbit повторит попытку автоматически."
         case "synced" where conflicts > 0:
             "В обеих базах изменились одни и те же данные. Обе версии сохранены. Остальные изменения синхронизируются автоматически."
         case "synced":
             "Изменения на этом Mac и в локальной базе Docker синхронизируются автоматически, включая личные записи и вложения."
         default:
-            "Работайте как обычно. Когда база Trace в Docker станет доступна, изменения синхронизируются автоматически. Для первого переноса прежних данных запустите Docker."
+            "Работайте как обычно. Когда база Orbit в Docker станет доступна, изменения синхронизируются автоматически. Для первого переноса прежних данных запустите Docker."
         }
     }
 }
@@ -70,12 +70,12 @@ public enum CoreClientError: LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .helperUnavailable: "Не удалось запустить компонент Trace."
-        case .processEnded: "Компонент Trace завершил работу."
-        case .protocolViolation: "Компонент Trace вернул некорректный ответ."
-        case .timeout: "Компонент Trace не ответил вовремя."
-        case .busy: "Trace уже выполняет запрос."
-        case .closed: "Сеанс Trace закрыт."
+        case .helperUnavailable: "Не удалось запустить компонент Orbit."
+        case .processEnded: "Компонент Orbit завершил работу."
+        case .protocolViolation: "Компонент Orbit вернул некорректный ответ."
+        case .timeout: "Компонент Orbit не ответил вовремя."
+        case .busy: "Orbit уже выполняет запрос."
+        case .closed: "Сеанс Orbit закрыт."
         case .requestTooLarge: "Запрос превышает допустимый размер."
         }
     }

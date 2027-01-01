@@ -43,7 +43,9 @@ struct MeetingView: View {
                 }
                 .id(preparation.person.id)
             } else if case .prepare? = destination?.wrappedValue {
-                ProgressView("Готовим повестку…")
+                TraceSkeleton(label: "Готовим повестку", rows: 3)
+                    .tracePanel()
+                    .padding(TraceSpacing.section)
             } else {
                 meetings
             }
@@ -191,7 +193,9 @@ struct MeetingView: View {
                 Button("Повторить") { Task { await reload() } }.disabled(model.busy)
             }
         }
-        if model.busy && agendaGroups.isEmpty {
+        if model.busy && agendaGroups.isEmpty && form == nil {
+            TraceSkeleton(label: "Загружаем договорённости", rows: 3).tracePanel()
+        } else if model.busy && agendaGroups.isEmpty {
             ProgressView().controlSize(.small)
         } else if model.person == nil && model.error == nil {
             ContentUnavailableView {
